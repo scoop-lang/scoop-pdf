@@ -4,6 +4,7 @@ schema = 1
 members = [
     "src/scoop.pdf",
     "src/scoop.pdf.writer",
+    "src/scoop.pdf.reader",
 ]
 
 [registry]
