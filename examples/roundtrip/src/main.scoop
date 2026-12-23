@@ -1,0 +1,144 @@
+package scoop.examples.roundtrip
+
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.pdf.writer.*
+import scoop.platform.fs.Path
+import scoop.platform.fs.writeAllBytes
+import scoop.platform.fs.readAllBytes
+import scoop.tests.textfonts.*
+
+private val firstLine = "First office 是"
+
+private val secondLine = "Second e\u0301"
+
+private val title = "Scoop PDF round trip"
+
+private fun verify(ok: Boolean, message: String) {
+    if (!ok) {
+        println(message)
+        throw IllegalStateException(Some(message))
+    }
+}
+
+private fun artwork(): Drawing = recordDrawing(Rect(0.0, 0.0, 80.0, 80.0)) { canvas ->
+    path { addQuad(Rect(4.0, 4.0, 30.0, 30.0).toQuad()) }
+        .use { outline -> canvas.drawPath(outline, Paint(Color.Black)) }
+    Image
+        .fromRgba(1, 1, [255.toByte(), 0, 0, 255.toByte()])
+        .use { image -> canvas.drawImage(image, Rect(40.0, 30.0, 20.0, 20.0)) }
+}
+
+private fun generate(layout: TextLayout, drawing: Drawing): PdfOutput {
+    val options = PdfWriteOptions(metadata = PdfMetadata(title = Some(title)))
+    return writePdf(options) { writer ->
+        for (i in 0L..<2L) {
+            val size = PdfPageSize(300.0 + 50.0 * i.toDouble(), 180.0)
+            writer
+                .page(size) { page ->
+                    page.drawLines(layout, TextLineRange(i, i + 1L), Point(20.0, 20.0))
+                    page.canvas.translate(10.0, 80.0)
+                    page.canvas.drawDrawing(drawing)
+                }
+        }
+    }
+}
+
+private fun createPages(): PdfOutput = FontCollection(false)
+    .use { fonts ->
+        fonts.register(testSansBytes, "Latin")
+        fonts.register(testCjkBytes, "Chinese")
+        val style = textStyle {
+            families = ["Latin", "Chinese"]
+            fontSize = 18.0
+        }
+        // The third line is deliberately omitted. Clipping the whole paragraph can leak its text.
+        val source = firstLine + "\n" + secondLine + "\nHidden"
+        Paragraph(fonts, source, style)
+            .use { paragraph ->
+                paragraph
+                    .layout(275.0)
+                    .use { layout -> artwork().use { drawing -> generate(layout, drawing) } }
+            }
+    }
+
+private fun expectPixel(raster: PdfRaster, x: Long, y: Long, red: Int) {
+    val start = y * raster.rowBytes + x * 4L
+    val expected = [0, 0, red, 255]
+    for (i in 0L..<4L) {
+        val actual = raster.pixels[start + i].toInt() and 255
+        verify(
+            actual == expected[i],
+            f"Page ${raster.pageIndex} pixel (${x}, ${y}) channel ${i} was ${actual}"
+        )
+    }
+}
+
+private fun checkPage(doc: PdfDocument, i: Long, width: Int, expected: String): PdfTextPage {
+    val size = doc.pageInfo(i).size
+    verify(size.width == width.toDouble() && size.height == 180.0, f"Page ${i} has the wrong size")
+    val raster = doc.render(i, PdfRenderRequest(1.0))
+    verify(raster.width == width && raster.height == 180, f"Page ${i} has the wrong raster size")
+    expectPixel(raster, 25L, 96L, 0)
+    expectPixel(raster, 60L, 120L, 255)
+    val page = doc.textPage(i)
+    verify(page.text == expected, f"Page ${i} contained unexpected text ${page.text}")
+    return page
+}
+
+private fun checkHit(page: PdfTextPage) {
+    val letters = PdfRange(
+        page.position("First o".byteLength),
+        page.position("First offi".byteLength)
+    )
+    val quads = page.quads(letters)
+    verify(quads.size > 0L, "Missing geometry for ffi")
+    val q = quads[0L]
+    val center = PdfPoint((q.p0.x + q.p2.x) / 2.0, (q.p0.y + q.p2.y) / 2.0)
+    val position = page.hitTest(center) ?: throw IllegalStateException(Some("Text hit missed"))
+    val word = page.rangeAt(position, PdfTextUnit.Word) ?:
+        throw IllegalStateException(Some("No word at text hit"))
+    verify(page.slice(word) == "office", "Hit did not select the expected word")
+}
+
+private fun readPages(bytes: Array<Byte>) {
+    openPdf(bytes)
+        .use { doc ->
+            verify(doc.pageCount == 2L, "Expected two pages")
+            verify(doc.metadata().title == Some(title), "PDF title did not survive")
+            val first = checkPage(doc, 0L, 300, firstLine)
+            val second = checkPage(doc, 1L, 350, secondLine)
+            checkHit(first)
+
+            // Select a suffix and a prefix. Offsets are UTF-8 grapheme boundaries.
+            val range = PdfRange(
+                first.position("First ".byteLength),
+                second.position("Second".byteLength)
+            )
+            verify(
+                first.quads(range).size > 0L && second.quads(range).size > 0L,
+                "No selection geometry"
+            )
+            verify(doc.copy(range) == "office 是\nSecond", "Unexpected cross-page selection")
+            val joined = doc.copy(range, PdfCopyOptions(pageSeparator = " / "))
+            verify(joined == "office 是 / Second", "Unexpected page separator")
+            println(joined)
+        }
+}
+
+fun main(args: Array<String>): Int {
+    if (args.size != 2L) {
+        println("Usage: pdf-roundtrip OUTPUT.pdf")
+        return 2
+    }
+    val output = createPages()
+    verify(output.pageCount == 2L, "Writer did not commit both pages")
+    verify(output.diagnostics.size == 0L, "Unexpected text rendering diagnostics")
+    val file = Path.fromString(args[1L])
+    file.writeAllBytes(output.bytes)
+    readPages(file.readAllBytes())
+    println(f"Verified two pages in ${file.display()}")
+    return 0
+}
