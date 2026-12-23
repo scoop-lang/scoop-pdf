@@ -3,12 +3,12 @@ package scoop.pdf.writer
 import scoop.pdf.*
 import scoop.graphics.*
 import scoop.graphics.text.*
-import scoop.tests.textfonts.testSansBytes
+import scoop.compiler.includeBytes
 import scoop.test.*
 
 private fun latin(): FontCollection {
     val fonts = FontCollection(false)
-    fonts.register(testSansBytes, "Latin")
+    fonts.register(includeBytes("data/Roboto-Regular.ttf"), "Latin")
     return fonts
 }
 

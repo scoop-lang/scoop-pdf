@@ -31,4 +31,4 @@ uv run --no-project --with pymupdf==1.28.0 python examples/roundtrip/verify.py "
 
 ## 测试字体
 
-示例使用 `scoop.tests:text-fonts:0.1.1` 提供的固定字节，关闭系统字体回退。Roboto Regular 为 Copyright 2011 Google Inc. All Rights Reserved.，见 [Apache License 2.0](licenses/Roboto-LICENSE.txt)。Noto Sans CJK 测试子集仅提供“是”，Copyright 2014–2021 Adobe，保留字名 Source，见 [SIL Open Font License 1.1](licenses/Noto-LICENSE.txt)。分发示例程序时一并保留许可。
+示例从 [src/data](src/data) 读入与排版测试相同的固定字体字节，关闭系统字体回退。Roboto Regular 为 Copyright 2011 Google Inc. All Rights Reserved.，见 [Apache License 2.0](licenses/Roboto-LICENSE.txt)。Noto Sans CJK 测试子集仅提供“是”，Copyright 2014–2021 Adobe，保留字名 Source，见 [SIL Open Font License 1.1](licenses/Noto-LICENSE.txt)。分发示例程序时一并保留许可。

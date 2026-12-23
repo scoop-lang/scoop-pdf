@@ -8,7 +8,7 @@ import scoop.pdf.writer.*
 import scoop.platform.fs.Path
 import scoop.platform.fs.writeAllBytes
 import scoop.platform.fs.readAllBytes
-import scoop.tests.textfonts.*
+import scoop.compiler.includeBytes
 
 private val firstLine = "First office 是"
 
@@ -48,8 +48,8 @@ private fun generate(layout: TextLayout, drawing: Drawing): PdfOutput {
 
 private fun createPages(): PdfOutput = FontCollection(false)
     .use { fonts ->
-        fonts.register(testSansBytes, "Latin")
-        fonts.register(testCjkBytes, "Chinese")
+        fonts.register(includeBytes("data/Roboto-Regular.ttf"), "Latin")
+        fonts.register(includeBytes("data/NotoSansCJK-VF-subset.otf.ttc"), "Chinese")
         val style = textStyle {
             families = ["Latin", "Chinese"]
             fontSize = 18.0
