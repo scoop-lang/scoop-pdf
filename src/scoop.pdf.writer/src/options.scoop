@@ -7,34 +7,146 @@ public enum PdfImageEncoding {
     Lossless, Jpeg(Int)
 }
 
+public enum PdfCompression {
+    Default, Uncompressed, Fast, Balanced, Best
+}
+
+public enum PdfOutline {
+    Disabled, Headings, Structure
+}
+
+/** RequireMapped rejects unchecked canvas paths and ambiguous displayed glyph sources. */
+public enum PdfTextPolicy {
+    Report, RequireMapped
+}
+
+public struct PdfDateTime(
+    val year: Int,
+    val month: Int,
+    val day: Int,
+    val hour: Int = 0,
+    val minute: Int = 0,
+    val second: Int = 0,
+    val offsetMinutes: Int = 0
+)
+
 /** DPI affects effects rasterized by SkPDF, not the size of the page or its glyphs. */
 public struct PdfWriteOptions(
     val metadata: PdfMetadata = PdfMetadata(),
     val imageEncoding: PdfImageEncoding = PdfImageEncoding.Lossless,
     val rasterDpi: Double = 72.0,
     val maxPages: Long = 10000L,
-    val maxOutputBytes: Long = 134217728L
+    val maxOutputBytes: Long = 134217728L,
+    val compression: PdfCompression = PdfCompression.Default,
+    val producer: String? = None,
+    val language: String? = None,
+    val created: PdfDateTime? = None,
+    val modified: PdfDateTime? = None,
+    val rasterizeAlphaGradientsForPrinting: Boolean = false,
+    /** Ask Skia to include XMP, an output intent and a UUID. This does not certify PDF/A. */
+    val archivalMetadata: Boolean = false,
+    val structure: PdfStructureNode? = None,
+    val outline: PdfOutline = PdfOutline.Disabled,
+    val textPolicy: PdfTextPolicy = PdfTextPolicy.Report,
+    val maxStructureNodes: Long = 100000L,
+    val maxDiagnostics: Long = 100000L,
+    val maxAnnotations: Long = 100000L
 )
 
+internal fun invalid(message: String): Nothing = throw IllegalArgumentException(Some(message))
+
+internal fun checkTextValue(text: String) {
+    if (text.byteLength > Int.MAX_VALUE.toLong())
+        throw PdfException(PdfError.LimitExceeded, "PDF string is too long")
+    for (ch in text) {
+        if (ch.code == 0) invalid("NUL in PDF string")
+    }
+}
+
 internal fun PdfWriteOptions.quality(): Int {
-    if (!rasterDpi.isFinite() ||
-        rasterDpi.toFloat() <=
-        0.0f ||
-        !rasterDpi.toFloat().isFinite() ||
-        maxPages <=
-        0L ||
-        maxPages >
-        Int.MAX_VALUE.toLong() ||
-        maxOutputBytes <=
-        0L
-    )
-        throw IllegalArgumentException(Some("invalid PDF output limits or raster DPI"))
+    if (!rasterDpi.isFinite() || rasterDpi.toFloat() <= 0.0f || !rasterDpi.toFloat().isFinite())
+        invalid("invalid PDF raster DPI")
+    if (maxPages <= 0L || maxPages > Int.MAX_VALUE.toLong() || maxOutputBytes <= 0L)
+        invalid("invalid PDF output limits")
+    if (maxStructureNodes <= 0L || maxDiagnostics < 0L || maxAnnotations < 0L)
+        invalid("invalid PDF structure, diagnostic or annotation limits")
+    if (structure?.id == None && outline != PdfOutline.Disabled)
+        invalid("PDF outline requires a structure tree")
     return when (imageEncoding) {
         case Lossless -> 101
 
         case Jpeg(val n) -> {
-            if (n < 0 || n > 100) throw IllegalArgumentException(Some("invalid PDF JPEG quality"))
+            if (n < 0 || n > 100) invalid("invalid PDF JPEG quality")
             n
         }
     }
+}
+
+internal fun PdfCompression.level(): Int = when (this) {
+    case Default -> -1
+    case Uncompressed -> 0
+    case Fast -> 1
+    case Balanced -> 6
+    case Best -> 9
+}
+
+internal fun PdfOutline.code(): Int = when (this) {
+    case Disabled -> 0
+    case Headings -> 1
+    case Structure -> 2
+}
+
+private fun putField(output: Ptr<Unit>, key: Int, value: String?) {
+    val text = value ?: return
+    checkTextValue(text)
+    @Unsafe {
+        text
+            .withUtf8Bytes { bytes, n ->
+                @Unsafe {
+                    if (!setField(output, key, bytes, n))
+                        throw PdfException(PdfError.OutputFailure, "set PDF metadata")
+                }
+            }
+    }
+}
+
+private fun between(value: Int, low: Int, high: Int): Boolean = value >= low && value <= high
+
+private fun putDate(output: Ptr<Unit>, creation: Boolean, value: PdfDateTime?) {
+    val date = value ?: return
+    val year = date.year
+    val leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+    val days = [31, if (leap) 29 else 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31]
+    if (!between(year, 1, 9999) || !between(date.month, 1, 12)) invalid("invalid PDF year or month")
+    if (!between(date.day, 1, days[date.month.toLong() - 1L])) invalid("invalid PDF day")
+    val clock = between(date.hour, 0, 23) &&
+        between(date.minute, 0, 59) &&
+        between(date.second, 0, 59)
+    if (!clock || !between(date.offsetMinutes, -1439, 1439))
+        invalid("invalid PDF clock or timezone offset")
+    @Unsafe {
+        setDate(
+            output,
+            creation,
+            year,
+            date.month,
+            date.day,
+            date.hour,
+            date.minute,
+            date.second,
+            date.offsetMinutes
+        )
+    }
+}
+
+internal fun PdfWriteOptions.configure(output: Ptr<Unit>) {
+    putField(output, 0, metadata.title)
+    putField(output, 1, metadata.author)
+    putField(output, 2, metadata.subject)
+    putField(output, 3, metadata.keywords)
+    putField(output, 4, metadata.creator)
+    putField(output, 5, producer)
+    putField(output, 6, language)
+    putDate(output, true, created)
+    putDate(output, false, modified)
 }

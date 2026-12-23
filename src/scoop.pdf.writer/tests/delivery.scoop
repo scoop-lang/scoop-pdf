@@ -1,0 +1,135 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+import scoop.platform.fs.*
+import scoop.platform.io.*
+import scoop.platform.memory.NativeByteBuffer
+import scoop.platform.concurrent.Thread
+import scoop.graphics.Point
+import scoop.graphics.Image
+import scoop.graphics.Rect
+import scoop.test.*
+
+private class ShortSink(val capacity: Long) : ByteSink {
+    var accepted = 0L
+    var flushed = false
+    public override fun writeFrom(buffer: NativeByteBuffer, count: Long): Long {
+        val remaining = capacity - accepted
+        if (remaining == 0L) return 0L
+        val length = if (count > remaining) remaining else count
+        val written = if (length > 17L) 17L else length
+        buffer.skip(written)
+        accepted += written
+        return written
+    }
+    public override fun flush() {
+        flushed = true
+    }
+}
+
+private fun singlePage(doc: PdfWriter) {
+    doc.page(PdfPageSize(250.0, 180.0)) { _ -> Unit }
+}
+
+@Test
+private class DeliveryTests {
+    @Test
+    fun noPartialFiles() {
+        val file = createTempFile()
+        try {
+            file.writeText("old")
+            assertFailsWith<IllegalArgumentException> {
+                writePdfFile(file) { doc ->
+                    singlePage(doc)
+                    throw IllegalArgumentException(Some("original"))
+                }
+            }
+            assertEquals("old", file.readText())
+            assertFailsWith<Exception> {
+                writePdfFile(file, replaceExisting = false) { doc -> singlePage(doc) }
+            }
+            assertEquals("old", file.readText())
+            val summary = writePdfFile(file) { doc -> singlePage(doc) }
+            val result = file.readAllBytes()
+            assertEquals(1L, summary.pageCount)
+            assertEquals(result.size, summary.byteCount)
+            assertTrue(contains(result, "%%EOF"))
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun shortWritesAndFailure() {
+        val success = ShortSink(Long.MAX_VALUE)
+        val result = writePdfTo(success) { doc -> singlePage(doc) }
+        assertEquals(result.byteCount, success.accepted)
+        assertTrue(success.flushed)
+        val sink = ShortSink(31L)
+        assertFailsWith<WriteZeroException> { writePdfTo(sink) { doc -> singlePage(doc) } }
+        assertEquals(31L, sink.accepted)
+        assertFalse(sink.flushed)
+        val blocked = ShortSink(Long.MAX_VALUE)
+        val limit = assertFailsWith<PdfException> {
+            writePdfTo(blocked, PdfWriteOptions(maxOutputBytes = 1L)) { doc -> singlePage(doc) }
+        }
+        assertEquals(PdfError.LimitExceeded, limit.kind)
+        assertEquals(0L, blocked.accepted)
+        assertFalse(blocked.flushed)
+    }
+
+    @Test
+    fun multiChunkFileAndStream() {
+        val pixels = Array<Byte>(256L * 128L * 4L) { i ->
+            if (i % 4L == 3L) 255.toByte() else ((i * 13007L + i * i * 117L) / 53L % 251L).toByte()
+        }
+        val settings = PdfWriteOptions(compression = PdfCompression.Uncompressed)
+        val file = createTempFile()
+        try {
+            Image
+                .fromRgba(256, 128, pixels)
+                .use { image ->
+                    val block: (PdfWriter) -> Unit = { doc ->
+                        doc
+                            .page(PdfPageSize(256.0, 128.0)) { page ->
+                                page.drawImage(image, Rect(0.0, 0.0, 256.0, 128.0))
+                            }
+                    }
+                    val stored = writePdfFile(file, settings, true, block)
+                    assertTrue(stored.byteCount > 65536L)
+                    val bytes = file.readAllBytes()
+                    assertEquals(stored.byteCount, bytes.size)
+                    assertTrue(contains(bytes, "%%EOF"))
+                    assertFalse(contains(bytes, "/DCTDecode"))
+                    val sink = ShortSink(Long.MAX_VALUE)
+                    val delivered = writePdfTo(sink, settings, block)
+                    assertTrue(delivered.byteCount > 65536L)
+                    assertEquals(delivered.byteCount, sink.accepted)
+                }
+        } finally {
+            file.delete()
+        }
+    }
+
+    @Test
+    fun pageLease() {
+        val escaped = ArrayList<PdfPageWriter>()
+        writePdf { doc ->
+            doc
+                .page(PdfPageSize(50.0, 50.0)) { page ->
+                    escaped.add(page)
+                    val thread = Thread
+                        .start {
+                            assertFailsWith<IllegalStateException> {
+                                page.destination("foreign", Point(0.0, 0.0))
+                            }
+                            Unit
+                        }
+                    thread.join()
+                }
+        }
+        assertFailsWith<IllegalStateException> {
+            escaped[0L].artifact(PdfArtifact.Header) { _ -> Unit }
+        }
+    }
+}

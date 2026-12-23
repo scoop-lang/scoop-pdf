@@ -6,103 +6,54 @@ import scoop.graphics.native.withExternalSkiaCanvas
 import scoop.graphics.text.*
 import scoop.platform.concurrent.currentThreadId
 
-/** Coverage of text passed to drawText and drawLines. Arbitrary canvas commands are opaque. */
-public enum PdfDiagnosticKind {
-    MissingGlyph, UnmappedSource, SyntheticText
-}
-
-public struct PdfDiagnostic(val pageIndex: Long, val lineIndex: Long, val kind: PdfDiagnosticKind)
-
-/** A complete, independently owned file. No in-progress stream is exposed. */
-public struct PdfOutput(
-    val bytes: Array<Byte>,
-    val pageCount: Long,
-    val diagnostics: Array<PdfDiagnostic>
-)
-
-/** A synchronous, non-reentrant page lease. Its canvas is invalidated when the callback returns. */
-public class PdfPageWriter internal constructor(
-    public val index: Long,
-    public val size: PdfPageSize,
-    public val canvas: Canvas,
-    private val notices: ArrayList<PdfDiagnostic>
-) {
-    /** Attach logical source clusters and draw only the requested whole lines. */
-    public fun drawLines(layout: TextLayout, lines: TextLineRange, origin: Point) {
-        canvas.drawTextLines(layout, lines, origin, TextDrawMode.WithSource)
-        report(layout, lines)
-    }
-    /** Draw a complete layout with the source information preserved by the graphics backend. */
-    public fun drawText(layout: TextLayout, origin: Point = Point(0.0, 0.0)) {
-        canvas.drawText(layout, TextDrawMode.WithSource, origin)
-        report(layout, TextLineRange(0L, layout.lines.size))
-    }
-    private fun report(layout: TextLayout, lines: TextLineRange) {
-        for (run in layout.glyphRuns(lines)) {
-            var missing = false
-            var unmapped = false
-            var synthetic = false
-            for (glyph in run.glyphs) {
-                if (glyph.id == 0) missing = true
-                when (glyph.source) {
-                    case Text(_) -> Unit
-                    case Synthetic(_) -> synthetic = true
-                    case Unavailable -> unmapped = true
-                }
-            }
-            if (missing)
-                notices.add(PdfDiagnostic(index, run.lineIndex, PdfDiagnosticKind.MissingGlyph))
-            if (unmapped)
-                notices.add(PdfDiagnostic(index, run.lineIndex, PdfDiagnosticKind.UnmappedSource))
-            if (synthetic)
-                notices.add(PdfDiagnostic(index, run.lineIndex, PdfDiagnosticKind.SyntheticText))
-        }
-    }
-}
-
 private enum State {
     Ready, Drawing, Aborted, Closed
 }
 
-private fun outputError(code: Long, operation: String): PdfException = PdfException(
+internal fun outputError(code: Long, operation: String): PdfException = PdfException(
     if (code < 0L) PdfError.LimitExceeded else PdfError.OutputFailure, operation
 )
 
-/** The writer is owned by writePdf. Do not retain it or switch threads in a callback. */
+/** The writer is owned by the output transaction. Only idle writers accept new pages. */
 public class PdfWriter internal constructor(
     private val output: Ptr<Unit>,
-    private val options: PdfWriteOptions
+    private val options: PdfWriteOptions,
+    private val tree: Structure
 ) {
     private val owner = currentThreadId()
     private var state = State.Ready
     private var count = 0L
-    private val notices = ArrayList<PdfDiagnostic>()
+    private val audit = TextAudit(options)
+    private val links = Links(output, options.maxAnnotations)
 
     private fun checkReady() {
         if (owner != currentThreadId() || state != State.Ready)
             throw IllegalStateException(Some("PDF writer must be idle on its owner thread"))
     }
 
-    /** Begin and end a page. A drawing failure aborts the entire transaction. */
+    private fun checkRemaining(n: Long) {
+        if (n > options.maxPages - count)
+            throw PdfException(PdfError.LimitExceeded, "PDF page limit")
+    }
+
+    /** Begin and end a page. An escaping drawing failure aborts the entire transaction. */
     public fun page(size: PdfPageSize, draw: (PdfPageWriter) -> Unit) {
         checkReady()
-        size.validate()
-        if (!size.width.toFloat().isFinite() ||
-            !size.height.toFloat().isFinite() ||
-            size.width.toFloat() <=
-            0.0f ||
-            size.height.toFloat() <=
-            0.0f
-        )
-            throw IllegalArgumentException(Some("unrepresentable PDF page dimensions"))
-        if (count >= options.maxPages) throw PdfException(PdfError.LimitExceeded, "PDF page limit")
+        checkSize(size)
+        checkDeviceSize(size, options.rasterDpi)
+        checkRemaining(1L)
         state = State.Drawing
         try {
             @Unsafe {
                 val page = beginPage(output, size.width, size.height) ?:
-                    throw PdfException(PdfError.OutputFailure, "begin PDF page", Some(count))
+                    throw outputError(outputStatus(output).toLong(), "begin PDF page")
                 withExternalSkiaCanvas(page, Size(size.width, size.height)) { canvas ->
-                    draw(PdfPageWriter(count, size, canvas, notices))
+                    val lease = PdfPageWriter(count, size, canvas, output, audit, tree, links)
+                    try {
+                        draw(lease)
+                    } finally {
+                        lease.invalidate()
+                    }
                 }
                 val code = endPage(output)
                 if (code != 1) throw outputError(code.toLong(), "end PDF page")
@@ -114,108 +65,44 @@ public class PdfWriter internal constructor(
         }
     }
 
-    /** Emit consecutive pages from an already laid out paragraph at fixed width. */
     public fun pages(layout: TextLayout, size: PdfPageSize, content: Rect) {
         checkReady()
-        size.validate()
-        if (!content.x.isFinite() ||
-            !content.y.isFinite() ||
-            !content.width.isFinite() ||
-            !content.height.isFinite() ||
-            content.x <
-            0.0 ||
-            content.y <
-            0.0 ||
-            content.width <=
-            0.0 ||
-            content.height <=
-            0.0 ||
-            content.x +
-            content.width >
-            size.width ||
-            content.y +
-            content.height >
-            size.height
+        checkRemaining(1L)
+        pages(
+            planPdfPages(
+                layout,
+                size,
+                [content],
+                PdfPaginationOptions(maxPages = options.maxPages - count)
+            )
         )
-            throw IllegalArgumentException(Some("invalid PDF page content rectangle"))
-        var first = 0L
-        while (first < layout.lines.size) {
-            val lines = layout.fitLines(first, content.height)
-            if (lines.endExclusive == first)
-                throw IllegalArgumentException(Some("a whole line does not fit on an empty page"))
-            if (layout.lineBounds(lines).width > content.width)
-                throw IllegalArgumentException(Some("layout exceeds PDF content width"))
-            page(size) { page -> page.drawLines(layout, lines, Point(content.x, content.y)) }
-            first = lines.endExclusive
+    }
+
+    public fun pages(plan: PdfPagePlan) {
+        checkReady()
+        checkRemaining(plan.pages.size)
+        for (sheet in plan.pages) {
+            page(plan.size) { page ->
+                for (slot in sheet.placements) {
+                    page.drawLines(plan.layout, slot.lines, Point(slot.box.x, slot.box.y))
+                }
+            }
         }
     }
 
-    internal fun finish(): PdfOutput {
+    internal fun finish(): PdfExport {
         checkReady()
         if (count == 0L) throw IllegalStateException(Some("a PDF must have at least one page"))
+        state = State.Closed
+        links.checkResolved()
         @Unsafe {
             val size = finishOutput(output)
             if (size <= 0L) throw outputError(size, "finish PDF output")
-            val result = MutableArray<Byte>(size) { _ -> 0.toByte() }
-            result
-                .withDataPointer { data, n ->
-                    @Unsafe {
-                        if (!copyOutput(output, data, n))
-                            throw PdfException(PdfError.OutputFailure, "copy PDF output")
-                    }
-                }
-            return PdfOutput(result.toArray(), count, notices.toArray())
+            return PdfExport(size, count, audit.results())
         }
     }
 
     internal fun invalidate() {
         state = State.Closed
-    }
-}
-
-private fun putField(output: Ptr<Unit>, key: Int, value: String?) {
-    val text = value ?: return
-    if (text.byteLength > Int.MAX_VALUE.toLong())
-        throw PdfException(PdfError.LimitExceeded, "PDF metadata field is too long")
-    @Unsafe {
-        text
-            .withUtf8Bytes { bytes, n ->
-                @Unsafe {
-                    setField(output, key, bytes, n)
-                }
-            }
-    }
-}
-
-/**
- * Create a new PDF in memory. Borrowed layouts, pictures and images remain with the caller.
- * Drawing exceptions propagate after the document has been discarded.
- */
-public fun writePdf(
-    options: PdfWriteOptions = PdfWriteOptions(),
-    block: (PdfWriter) -> Unit
-): PdfOutput {
-    val quality = options.quality()
-    @Unsafe {
-        val output = createOutput(options.maxOutputBytes, options.rasterDpi, quality) ?:
-            throw PdfException(PdfError.OutputFailure, "create PDF output")
-        try {
-            val info = options.metadata
-            putField(output, 0, info.title)
-            putField(output, 1, info.author)
-            putField(output, 2, info.subject)
-            putField(output, 3, info.keywords)
-            putField(output, 4, info.creator)
-            if (!startOutput(output)) throw PdfException(PdfError.OutputFailure, "open PDF output")
-            val writer = PdfWriter(output, options)
-            try {
-                block(writer)
-                return writer.finish()
-            } finally {
-                writer.invalidate()
-            }
-        } finally {
-            dropOutput(output)
-        }
     }
 }

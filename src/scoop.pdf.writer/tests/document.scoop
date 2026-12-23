@@ -10,7 +10,7 @@ private class Borrow {
     var canvas: Canvas? = None
 }
 
-private fun contains(bytes: Array<Byte>, literal: String): Boolean {
+internal fun contains(bytes: Array<Byte>, literal: String): Boolean {
     val target = literal.toByteArray()
     for (start in 0L..(bytes.size - target.size)) {
         var i = 0L

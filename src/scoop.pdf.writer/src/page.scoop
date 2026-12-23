@@ -1,0 +1,125 @@
+package scoop.pdf.writer
+
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.pdf.*
+import scoop.platform.concurrent.currentThreadId
+
+/** Synchronous page lease. No operation can access a native document after this scope exits. */
+public class PdfPageWriter internal constructor(
+    public val index: Long,
+    public val size: PdfPageSize,
+    private val raw: Canvas,
+    private val output: Ptr<Unit>,
+    private val audit: TextAudit,
+    private val tree: Structure,
+    private val links: Links
+) {
+    private val owner = currentThreadId()
+    private var active = true
+    private var tag = 0
+
+    private fun checkPage() {
+        if (owner != currentThreadId() || !active)
+            throw IllegalStateException(Some("PDF page outside its drawing callback"))
+    }
+
+    internal fun invalidate() {
+        active = false
+    }
+
+    /** Arbitrary canvas operations are outside text inspection. */
+    public val canvas: Canvas
+        get() {
+            checkPage()
+            audit.requireRawAccess()
+            return raw
+        }
+
+    public fun drawLines(layout: TextLayout, lines: TextLineRange, origin: Point) {
+        checkPage()
+        audit.inspect(index, layout, lines)
+        raw.drawTextLines(layout, lines, origin, TextDrawMode.WithSource)
+    }
+
+    public fun drawText(layout: TextLayout, origin: Point = Point(0.0, 0.0)) {
+        checkPage()
+        audit.inspect(index, layout, TextLineRange(0L, layout.lines.size))
+        raw.drawText(layout, TextDrawMode.WithSource, origin)
+    }
+
+    public fun drawImage(
+        image: Image,
+        destination: Rect,
+        sampling: ImageSampling = ImageSampling.Linear,
+        opacity: Double = 1.0
+    ) {
+        checkPage()
+        raw.drawImage(image, destination, sampling, opacity)
+    }
+
+    public fun drawPath(path: Path, paint: Paint = Paint(), shader: Shader? = None) {
+        checkPage()
+        raw.drawPath(path, paint, shader)
+    }
+
+    public fun drawRect(rect: Rect, paint: Paint = Paint()) {
+        checkPage()
+        raw.drawRect(rect, paint)
+    }
+
+    /** Record source clusters in the drawing itself if text extraction is required. */
+    public fun drawDrawing(drawing: Drawing, origin: Point = Point(0.0, 0.0)) {
+        canvas
+            .withState { local ->
+                local.translate(origin.x, origin.y)
+                local.drawDrawing(drawing)
+            }
+    }
+
+    /** The previous document node is restored after each nested scope. */
+    public fun tagged(nodeId: Int, draw: (PdfPageWriter) -> Unit) {
+        checkPage()
+        tree.checkId(nodeId)
+        marked(nodeId, draw)
+    }
+
+    public fun artifact(kind: PdfArtifact, draw: (PdfPageWriter) -> Unit) {
+        checkPage()
+        marked(kind.code(), draw)
+    }
+
+    private fun marked(id: Int, draw: (PdfPageWriter) -> Unit) {
+        val previous = tag
+        @Unsafe {
+            val status = setTag(output, id)
+            if (status != 1) throw outputError(status.toLong(), "mark PDF content")
+        }
+        tag = id
+        try {
+            draw(this)
+        } finally {
+            tag = previous
+            // Restoration failures are latched in the native stream. EndPage
+            // reports them without replacing an exception from the callback.
+            @Unsafe {
+                setTag(output, previous)
+            }
+        }
+    }
+
+    public fun link(url: String, bounds: Rect) {
+        checkPage()
+        links.add(AnnotationKind.Url, url, bounds)
+    }
+
+    public fun destination(name: String, point: Point) {
+        checkPage()
+        links.add(AnnotationKind.Destination, name, Rect(point.x, point.y, 0.0, 0.0))
+    }
+
+    public fun linkTo(name: String, bounds: Rect) {
+        checkPage()
+        links.add(AnnotationKind.Link, name, bounds)
+    }
+}

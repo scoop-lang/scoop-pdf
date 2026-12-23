@@ -40,6 +40,7 @@ path = "tests"
 
 [test-dependencies]
 "scoop:scoop.test" = "0.1.0"
+"scoop.tests:text-fonts" = "0.1.1"
 
 [native]
 cxx = true

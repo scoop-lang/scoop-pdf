@@ -1,0 +1,168 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+import scoop.graphics.*
+import scoop.test.*
+
+private val sheet = PdfPageSize(250.0, 170.0)
+
+private val ink = Rect(5.0, 10.0, 25.0, 35.0)
+
+@Test
+private class StructureTests {
+    @Test
+    fun taggedDocument() {
+        val root = PdfStructureNode(
+            1,
+            PdfRole.Document,
+            children = [
+                PdfStructureNode(
+                    2,
+                    PdfRole.Figure,
+                    alt = Some("Geometric figure"),
+                    language = Some("en")
+                ),
+                PdfStructureNode(3, PdfRole.Formula, alt = Some("Equation"))
+            ]
+        )
+        val options = PdfWriteOptions(
+            metadata = PdfMetadata(title = Some("Tagged document")),
+            compression = PdfCompression.Uncompressed,
+            producer = Some("Scoop Writer"),
+            created = Some(PdfDateTime(2024, 2, 29, 1, 2, 3, 480)),
+            modified = Some(PdfDateTime(2025, 5, 15)),
+            language = Some("zh-CN"),
+            structure = Some(root)
+        )
+        val result = writePdf(options) { doc ->
+            doc
+                .page(sheet) { page ->
+                    page
+                        .tagged(2) { figure ->
+                            figure.drawRect(ink)
+                            figure
+                                .tagged(3) { equation ->
+                                    equation.drawRect(Rect(50.0, 50.0, 30.0, 25.0))
+                                }
+                            figure.drawRect(Rect(5.0, 60.0, 8.0, 8.0))
+                        }
+                    page
+                        .artifact(PdfArtifact.Footer) { footer ->
+                            footer.drawRect(Rect(5.0, 130.0, 8.0, 8.0))
+                        }
+                }
+        }
+        val data = result.bytes
+        assertTrue(contains(data, "/StructTreeRoot"))
+        assertTrue(contains(data, "/MCID"))
+        assertTrue(contains(data, "/Figure"))
+        assertTrue(contains(data, "/Formula"))
+        assertTrue(contains(data, "Geometric figure"))
+        assertTrue(contains(data, "Equation"))
+        assertTrue(contains(data, "/Artifact"))
+        assertTrue(contains(data, "zh-CN"))
+        assertTrue(contains(data, "Scoop Writer"))
+        assertTrue(contains(data, "D:20240229010203"))
+        assertTrue(contains(data, "D:20250515"))
+    }
+
+    @Test
+    fun invalidMetadataAndStructure() {
+        assertFailsWith<IllegalArgumentException> {
+            writePdf(PdfWriteOptions(created = Some(PdfDateTime(2025, 2, 29)))) { _ -> Unit }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            writePdf(PdfWriteOptions(outline = PdfOutline.Headings)) { _ -> Unit }
+        }
+        val child = PdfStructureNode(2, PdfRole.P)
+        val duplicate = PdfStructureNode(1, PdfRole.Document, children = [child, child])
+        assertFailsWith<IllegalArgumentException> {
+            writePdf(PdfWriteOptions(structure = Some(duplicate))) { _ -> Unit }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            writePdf { doc -> doc.page(sheet) { page -> page.tagged(99) { _ -> Unit } } }
+        }
+        assertFailsWith<PdfException> {
+            writePdf(PdfWriteOptions(structure = Some(duplicate), maxStructureNodes = 1L)) { _ ->
+                Unit
+            }
+        }
+    }
+
+    @Test
+    fun destinations() {
+        val result = writePdf { doc ->
+            doc
+                .page(sheet) { page ->
+                    page.link("https://example.org/pdf", ink)
+                    page.linkTo("appendix", Rect(30.0, 10.0, 50.0, 25.0))
+                }
+            doc.page(sheet) { page -> page.destination("appendix", Point(10.0, 20.0)) }
+        }
+        assertTrue(contains(result.bytes, "/Link"))
+        assertTrue(contains(result.bytes, "https://example.org/pdf"))
+        assertTrue(contains(result.bytes, "appendix"))
+        assertFailsWith<IllegalArgumentException> {
+            writePdf { doc -> doc.page(sheet) { page -> page.linkTo("absent", ink) } }
+        }
+        assertFailsWith<IllegalArgumentException> {
+            writePdf { doc ->
+                doc
+                    .page(sheet) { page ->
+                        page.destination("twice", Point(1.0, 1.0))
+                        page.destination("twice", Point(1.0, 1.0))
+                    }
+            }
+        }
+    }
+
+    @Test
+    fun exportPolicy() {
+        val settings = PdfWriteOptions(
+            archivalMetadata = true, compression = PdfCompression.Best,
+            rasterizeAlphaGradientsForPrinting = true, created = Some(PdfDateTime(2024, 6, 1))
+        )
+        val out = writePdf(settings) { doc -> doc.page(sheet) { page -> page.drawRect(ink) } }
+        assertTrue(contains(out.bytes, "/OutputIntents"))
+        assertTrue(contains(out.bytes, "/Metadata"))
+        assertFailsWith<IllegalArgumentException> {
+            writePdf(PdfWriteOptions(rasterDpi = 1.0e15)) { doc -> doc.page(sheet) { _ -> Unit } }
+        }
+        val failure = assertFailsWith<PdfException> {
+            writePdf(PdfWriteOptions(maxAnnotations = 0L)) { doc ->
+                doc.page(sheet) { p -> p.link("https://example.org/", ink) }
+            }
+        }
+        assertEquals(PdfError.LimitExceeded, failure.kind)
+    }
+
+    @Test
+    fun transparencyAndDrawing() {
+        val pixels = Array<Byte>(40L * 40L * 4L) { i ->
+            if (i % 4L == 3L) 128.toByte() else (i % 253L).toByte()
+        }
+        val options = PdfWriteOptions(
+            imageEncoding = PdfImageEncoding.Jpeg(85),
+            compression = PdfCompression.Uncompressed
+        )
+        val out = Image
+            .fromRgba(40, 40, pixels)
+            .use { image ->
+                recordDrawing(ink) { c -> c.drawRect(ink, Paint(Color.Black)) }
+                    .use { drawing ->
+                        writePdf(options) { doc ->
+                            doc
+                                .page(sheet) { page ->
+                                    page.drawDrawing(drawing)
+                                    path { addQuad(ink.toQuad()) }
+                                        .use { shape -> page.drawPath(shape) }
+                                    page.drawImage(image, Rect(60.0, 30.0, 40.0, 40.0))
+                                }
+                        }
+                    }
+            }
+        assertTrue(contains(out.bytes, "/SMask"))
+        assertFalse(contains(out.bytes, "/DCTDecode"))
+        assertTrue(contains(out.bytes, " re"))
+    }
+}

@@ -1,0 +1,118 @@
+package scoop.pdf.writer
+
+import scoop.graphics.text.*
+import scoop.pdf.*
+import scoop.collections.HashMap
+
+public enum PdfDiagnosticKind {
+    MissingGlyph, UnmappedSource, SyntheticText, RepeatedSource, InlineObject, TruncatedText
+}
+
+/** Source ranges are UTF-8 offsets into the supplied layout. IDs are layout-local. */
+public struct PdfDiagnostic(
+    val pageIndex: Long,
+    val lineIndex: Long,
+    val kind: PdfDiagnosticKind,
+    val range: TextRange? = None,
+    val glyphId: Int? = None,
+    val fontIndex: Long? = None,
+    val replacement: String? = None
+)
+
+/** Audit the actual line subset immediately before source-aware painting. */
+internal class TextAudit(private val options: PdfWriteOptions) {
+    private val notices = ArrayList<PdfDiagnostic>()
+
+    fun results(): Array<PdfDiagnostic> = notices.toArray()
+
+    fun requireRawAccess() {
+        if (options.textPolicy == PdfTextPolicy.RequireMapped)
+            throw PdfException(
+                PdfError.Unsupported,
+                "uninspected PDF canvas disabled by text policy"
+            )
+    }
+
+    private fun issue(diagnostic: PdfDiagnostic) {
+        if (options.textPolicy == PdfTextPolicy.RequireMapped)
+            throw PdfException(
+                PdfError.TextFailure,
+                "unverified PDF text source",
+                Some(diagnostic.pageIndex)
+            )
+        if (notices.size >= options.maxDiagnostics)
+            throw PdfException(PdfError.LimitExceeded, "PDF diagnostic limit")
+        notices.add(diagnostic)
+    }
+
+    fun inspect(page: Long, layout: TextLayout, lines: TextLineRange) {
+        val runs = layout.glyphRuns(lines)
+        if (lines.first == lines.endExclusive) return
+        val sourceRuns = HashMap<Long, Long>()
+        for (i in 0L..<runs.size) {
+            val run = runs[i]
+            for (glyph in run.glyphs) {
+                val source = when (glyph.source) {
+                    case Text(val range) -> Some(range)
+                    else -> None
+                }
+                val detail = PdfDiagnostic(
+                    page,
+                    run.lineIndex,
+                    PdfDiagnosticKind.MissingGlyph,
+                    source,
+                    Some(glyph.id),
+                    Some(run.font.index)
+                )
+                if (glyph.id == 0) issue(detail)
+                when (glyph.source) {
+                    case Synthetic(val text) ->
+                        issue(
+                            detail.{kind: PdfDiagnosticKind.SyntheticText, replacement: Some(text)}
+                        )
+                    case Unavailable -> issue(detail.{kind: PdfDiagnosticKind.UnmappedSource})
+
+                    case Text(val range) -> {
+                        // Several glyphs can legitimately form one cluster in one run.
+                        // Repainting the cluster in a different run can duplicate extraction.
+                        val previous = sourceRuns[range.start]
+                        if (previous != None && previous!! != i)
+                            issue(detail.{kind: PdfDiagnosticKind.RepeatedSource})
+                        sourceRuns[range.start] = i
+                    }
+                }
+            }
+        }
+        inspectObjects(page, layout, lines)
+        if (layout.didExceedMaxLines && lines.endExclusive == layout.lines.size) {
+            val last = lines.endExclusive - 1L
+            val cut = TextRange(layout.lines[last].visibleRange.end, layout.text.byteLength)
+            issue(PdfDiagnostic(page, last, PdfDiagnosticKind.TruncatedText, Some(cut)))
+        }
+    }
+
+    // Inline placements follow the source order. Restrict inspection to the
+    // requested rows, even when the paragraph is split into thousands of pages.
+    private fun inspectObjects(page: Long, layout: TextLayout, lines: TextLineRange) {
+        val lower = layout.lines[lines.first].range.start
+        val upper = layout.lines[lines.endExclusive - 1L].range.end
+        var first = 0L
+        var last = layout.inlineObjects.size
+        while (first < last) {
+            val mid = first + (last - first) / 2L
+            if (layout.inlineObjects[mid].range.end <= lower) first = mid + 1L else last = mid
+        }
+        for (i in first..<layout.inlineObjects.size) {
+            val item = layout.inlineObjects[i]
+            if (item.range.start >= upper) break
+            val box = item.box ?: continue
+            if (box.lineIndex < lines.first || box.lineIndex >= lines.endExclusive) continue
+            issue(
+                PdfDiagnostic(
+                    page, box.lineIndex, PdfDiagnosticKind.InlineObject, Some(item.range),
+                    replacement = Some(layout.content.inlineObjects[i].alternateText)
+                )
+            )
+        }
+    }
+}

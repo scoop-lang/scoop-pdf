@@ -1,0 +1,262 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.tests.textfonts.testSansBytes
+import scoop.test.*
+
+private fun latin(): FontCollection {
+    val fonts = FontCollection(false)
+    fonts.register(testSansBytes, "Latin")
+    return fonts
+}
+
+private val style32 = textStyle {
+    families = ["Latin"];
+    fontSize = 32.0
+}
+
+private val paper = PdfPageSize(300.0, 180.0)
+
+private val strict = PdfWriteOptions(textPolicy = PdfTextPolicy.RequireMapped)
+
+private fun generate(layout: TextLayout, options: PdfWriteOptions = PdfWriteOptions()): PdfOutput =
+    writePdf(options) { doc ->
+        doc.page(paper) { page -> page.drawText(layout, Point(15.0, 15.0)) }
+    }
+
+private fun has(output: PdfOutput, kind: PdfDiagnosticKind): Boolean {
+    for (d in output.diagnostics) {
+        if (d.kind == kind) return true
+    }
+    return false
+}
+
+@Test
+private class SourceTests {
+    @Test
+    fun plainAndSplitColor() {
+        latin()
+            .use { fonts ->
+                Paragraph(fonts, "office", style32)
+                    .use { p ->
+                        p
+                            .layout(250.0)
+                            .use { layout ->
+                                val plain = generate(layout, strict)
+                                assertEquals(0L, plain.diagnostics.size)
+                                assertTrue(contains(plain.bytes, "/ToUnicode"))
+                                assertTrue(contains(plain.bytes, "/FontFile"))
+                            }
+                    }
+                val split = styledText {
+                    style = style32
+                    text("of")
+                    span {
+                        style { color = Some(Color(0.0, 0.0, 1.0)) };
+                        text("fice")
+                    }
+                }
+                Paragraph(fonts, split)
+                    .use { p ->
+                        p
+                            .layout(250.0)
+                            .use { layout ->
+                                val result = generate(layout)
+                                assertTrue(has(result, PdfDiagnosticKind.RepeatedSource))
+                                val problem = result.diagnostics[0L]
+                                assertEquals(TextRange(1L, 4L), problem.range!!)
+                                assertEquals(0L, problem.lineIndex)
+                                assertEquals(
+                                    PdfError.TextFailure,
+                                    assertFailsWith<PdfException> { generate(layout, strict) }.kind
+                                )
+                                assertEquals(
+                                    PdfError.LimitExceeded,
+                                    assertFailsWith<PdfException> {
+                                        generate(layout, PdfWriteOptions(maxDiagnostics = 0L))
+                                    }
+                                        .kind
+                                )
+                            }
+                    }
+            }
+    }
+
+    @Test
+    fun implicitAndMissingText() {
+        latin()
+            .use { fonts ->
+                Paragraph(
+                    fonts,
+                    "office truncated tail",
+                    style32,
+                    paragraphStyle { maxLines = Some(1L) }
+                )
+                    .use { p ->
+                        p
+                            .layout(125.0)
+                            .use { layout ->
+                                val result = generate(layout)
+                                assertTrue(has(result, PdfDiagnosticKind.TruncatedText))
+                                assertTrue(has(result, PdfDiagnosticKind.SyntheticText))
+                                assertFailsWith<PdfException> { generate(layout, strict) }
+                            }
+                    }
+                Paragraph(fonts, "未", style32)
+                    .use { p ->
+                        p
+                            .layout(125.0)
+                            .use { layout ->
+                                assertTrue(has(generate(layout), PdfDiagnosticKind.MissingGlyph))
+                                assertFailsWith<PdfException> { generate(layout, strict) }
+                            }
+                    }
+            }
+    }
+
+    @Test
+    fun inlineAndCanvas() {
+        latin()
+            .use { fonts ->
+                val key = InlineKey.Text("formula")
+                val content = styledText {
+                    style = style32;
+                    text("A");
+                    inlineObject(key, "pi");
+                    text("B")
+                }
+                Paragraph(fonts, content)
+                    .use { p ->
+                        p
+                            .layout(200.0, [InlineMetrics(key, Size(20.0, 25.0))])
+                            .use { layout ->
+                                val out = generate(layout)
+                                assertTrue(has(out, PdfDiagnosticKind.InlineObject))
+                                assertEquals("pi", out.diagnostics[0L].replacement!!)
+                                assertEquals(TextRange(1L, 4L), out.diagnostics[0L].range!!)
+                                assertFailsWith<PdfException> { generate(layout, strict) }
+                            }
+                    }
+            }
+        assertFailsWith<PdfException> {
+            writePdf(strict) { doc -> doc.page(paper) { page -> page.canvas.save() } }
+        }
+    }
+
+    @Test
+    fun headingOutline() {
+        val root = PdfStructureNode(
+            1,
+            PdfRole.Document,
+            children = [PdfStructureNode(2, PdfRole.H1)]
+        )
+        val options = PdfWriteOptions(structure = Some(root), outline = PdfOutline.Headings)
+        latin()
+            .use { fonts ->
+                Paragraph(fonts, "Introduction", style32)
+                    .use { p ->
+                        p
+                            .layout(250.0)
+                            .use { layout ->
+                                val out = writePdf(options) { doc ->
+                                    doc
+                                        .page(paper) { page ->
+                                            page.tagged(2) { h -> h.drawText(layout) }
+                                        }
+                                }
+                                assertTrue(contains(out.bytes, "/Outlines"))
+                            }
+                    }
+            }
+    }
+}
+
+@Test
+private class PaginationTests {
+    @Test
+    fun fullPlanAndRollback() {
+        latin()
+            .use { fonts ->
+                Paragraph(fonts, "A\nB\nC\nD", style32)
+                    .use { p ->
+                        p
+                            .layout(120.0)
+                            .use { layout ->
+                                val height = layout.lineBounds(TextLineRange(0L, 3L)).height + 0.5
+                                val columns = [
+                                    Rect(5.0, 5.0, 120.0, height),
+                                    Rect(150.0, 5.0, 120.0, height)
+                                ]
+                                val plan = planPdfPages(
+                                    layout,
+                                    paper,
+                                    columns,
+                                    PdfPaginationOptions(minLastLines = 2L)
+                                )
+                                assertEquals(1L, plan.pages.size)
+                                val slots = plan.pages[0L].placements
+                                assertEquals(2L, slots.size)
+                                assertEquals(TextLineRange(0L, 2L), slots[0L].lines)
+                                assertEquals(TextLineRange(2L, 4L), slots[1L].lines)
+                                val out = writePdf(strict) { doc -> doc.pages(plan) }
+                                assertEquals(1L, out.pageCount)
+                                val single = planPdfPages(layout, paper, [columns[0L]])
+                                val recovery = writePdf(PdfWriteOptions(maxPages = 1L)) { doc ->
+                                    assertFailsWith<PdfException> { doc.pages(single) }
+                                    doc.page(paper) { page -> assertEquals(0L, page.index) }
+                                }
+                                assertEquals(1L, recovery.pageCount)
+                                assertFailsWith<IllegalArgumentException> {
+                                    planPdfPages(
+                                        layout,
+                                        paper,
+                                        [columns[0L], Rect(150.0, 5.0, 90.0, height)]
+                                    )
+                                }
+                                assertFailsWith<IllegalArgumentException> {
+                                    planPdfPages(
+                                        layout,
+                                        paper,
+                                        [columns[0L]],
+                                        PdfPaginationOptions(minFirstLines = 3L, minLastLines = 2L)
+                                    )
+                                }
+                            }
+                    }
+            }
+    }
+
+    @Test
+    fun badWidthDoesNotEmitEarlyPages() {
+        latin()
+            .use { fonts ->
+                Paragraph(fonts, "A\nabcdef", style32)
+                    .use { p ->
+                        p
+                            .layout(250.0)
+                            .use { layout ->
+                                val first = layout.lineBounds(TextLineRange(0L, 1L))
+                                val result = writePdf { doc ->
+                                    assertFailsWith<IllegalArgumentException> {
+                                        doc
+                                            .pages(
+                                                layout,
+                                                paper,
+                                                Rect(
+                                                    0.0,
+                                                    0.0,
+                                                    first.width + 1.0,
+                                                    first.height + 0.5
+                                                )
+                                            )
+                                    }
+                                    doc.page(paper) { page -> assertEquals(0L, page.index) }
+                                }
+                                assertEquals(1L, result.pageCount)
+                            }
+                    }
+            }
+    }
+}

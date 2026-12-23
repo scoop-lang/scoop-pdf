@@ -1,0 +1,117 @@
+package scoop.pdf.writer
+
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.pdf.*
+
+public struct PdfLinePlacement(val lines: TextLineRange, val box: Rect, val column: Long)
+
+public struct PdfPlannedPage(val placements: Array<PdfLinePlacement>)
+
+/** This plan borrows exactly one layout. Keep it open and unchanged until the final draw. */
+public class PdfPagePlan internal constructor(
+    internal val layout: TextLayout,
+    public val size: PdfPageSize,
+    public val pages: Array<PdfPlannedPage>
+)
+
+public struct PdfPaginationOptions(
+    val minFirstLines: Long = 1L,
+    val minLastLines: Long = 1L,
+    val maxPages: Long = 10000L
+)
+
+internal fun checkSize(size: PdfPageSize) {
+    size.validate()
+    if (!size.width.toFloat().isFinite() ||
+        !size.height.toFloat().isFinite() ||
+        size.width.toFloat() <=
+        0.0f ||
+        size.height.toFloat() <=
+        0.0f
+    )
+        invalid("unrepresentable PDF page dimensions")
+}
+
+// SkPDF constructs an integer device grid after applying rasterDpi / 72.
+internal fun checkDeviceSize(size: PdfPageSize, dpi: Double) {
+    val ratio = dpi.toFloat() / 72.0f
+    val w = size.width.toFloat() * ratio
+    val h = size.height.toFloat() * ratio
+    if (!(w > 0.0f && h > 0.0f) || w >= Int.MAX_VALUE.toFloat() || h >= Int.MAX_VALUE.toFloat())
+        invalid("PDF page exceeds the raster device coordinate range")
+}
+
+private fun validateColumns(size: PdfPageSize, columns: Array<Rect>) {
+    checkSize(size)
+    if (columns.size == 0L) invalid("missing PDF page columns")
+    for (c in columns) {
+        if (!c.x.isFinite() ||
+            !c.y.isFinite() ||
+            c.x <
+            0.0 ||
+            c.y <
+            0.0 ||
+            !(c.width > 0.0) ||
+            !(c.height > 0.0) ||
+            c.x +
+            c.width >
+            size.width ||
+            c.y +
+            c.height >
+            size.height
+        )
+            invalid("invalid PDF page content rectangle")
+        if (c.width != columns[0L].width) invalid("PDF columns must have equal widths")
+    }
+}
+
+private fun fit(
+    layout: TextLayout,
+    first: Long,
+    column: Rect,
+    options: PdfPaginationOptions
+): TextLineRange {
+    val available = layout.fitLines(first, column.height)
+    val count = layout.lines.size
+    val remaining = count - available.endExclusive
+    var end = available.endExclusive
+    if (remaining > 0L && remaining < options.minLastLines) end = count - options.minLastLines
+    if (end <= first || (first == 0L && end < count && end < options.minFirstLines))
+        return TextLineRange(first, first)
+    val lines = TextLineRange(first, end)
+    val bounds = layout.lineBounds(lines)
+    // drawTextLines retains paragraph alignment. Width alone misses a right-aligned overflow.
+    if (!(bounds.x >= 0.0) || !(bounds.x + bounds.width <= column.width))
+        invalid("layout exceeds PDF content width")
+    return lines
+}
+
+/** Preflight every column before the first page is opened. Boxes are visited in caller order. */
+public fun planPdfPages(
+    layout: TextLayout,
+    size: PdfPageSize,
+    columns: Array<Rect>,
+    options: PdfPaginationOptions = PdfPaginationOptions()
+): PdfPagePlan {
+    validateColumns(size, columns)
+    if (options.minFirstLines < 1L || options.minLastLines < 1L || options.maxPages < 1L)
+        invalid("invalid PDF pagination limits")
+    val pages = ArrayList<PdfPlannedPage>()
+    var first = 0L
+    while (first < layout.lines.size) {
+        if (pages.size >= options.maxPages)
+            throw PdfException(PdfError.LimitExceeded, "PDF page plan limit")
+        val placements = ArrayList<PdfLinePlacement>()
+        for (i in 0L..<columns.size) {
+            if (first == layout.lines.size) break
+            val lines = fit(layout, first, columns[i], options)
+            if (lines.endExclusive == first) continue
+            placements.add(PdfLinePlacement(lines, columns[i], i))
+            first = lines.endExclusive
+        }
+        if (placements.size == 0L) invalid("no column can fit the next complete lines")
+        pages.add(PdfPlannedPage(placements.toArray()))
+    }
+    return PdfPagePlan(layout, size, pages.toArray())
+}

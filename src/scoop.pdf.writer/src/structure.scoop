@@ -1,0 +1,206 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+import scoop.collections.HashSet
+import scoop.text.startsWith
+import scoop.graphics.Rect
+
+/** Standard PDF structure types. IDs are local to one document and must be positive. */
+public enum PdfRole {
+    Document, Part, Sect, Div, P, Span, Quote, BlockQuote, Caption, Note,
+    H, H1, H2, H3, H4, H5, H6,
+    L, LI, Lbl, LBody,
+    Table, TR, TH, TD, THead, TBody, TFoot,
+    Figure, Formula, Link, Code, Ruby, RB, RT, RP
+}
+
+private fun PdfRole.name(): String = when (this) {
+    case Document -> "Document"
+    case Part -> "Part"
+    case Sect -> "Sect"
+    case Div -> "Div"
+    case P -> "P"
+    case Span -> "Span"
+    case Quote -> "Quote"
+    case BlockQuote -> "BlockQuote"
+    case Caption -> "Caption"
+    case Note -> "Note"
+    case H -> "H"
+    case H1 -> "H1"
+    case H2 -> "H2"
+    case H3 -> "H3"
+    case H4 -> "H4"
+    case H5 -> "H5"
+    case H6 -> "H6"
+    case L -> "L"
+    case LI -> "LI"
+    case Lbl -> "Lbl"
+    case LBody -> "LBody"
+    case Table -> "Table"
+    case TR -> "TR"
+    case TH -> "TH"
+    case TD -> "TD"
+    case THead -> "THead"
+    case TBody -> "TBody"
+    case TFoot -> "TFoot"
+    case Figure -> "Figure"
+    case Formula -> "Formula"
+    case Link -> "Link"
+    case Code -> "Code"
+    case Ruby -> "Ruby"
+    case RB -> "RB"
+    case RT -> "RT"
+    case RP -> "RP"
+}
+
+public class PdfStructureNode public constructor(
+    public val id: Int,
+    public val role: PdfRole,
+    public val alt: String? = None,
+    public val language: String? = None,
+    public val children: Array<PdfStructureNode> = []
+)
+
+public enum PdfArtifact {
+    Other, Pagination, Header, Footer, Watermark, Layout, Page, Background
+}
+
+internal fun PdfArtifact.code(): Int = when (this) {
+    case Other -> -1
+    case Pagination -> -2
+    case Header -> -3
+    case Footer -> -4
+    case Watermark -> -5
+    case Layout -> -6
+    case Page -> -7
+    case Background -> -8
+}
+
+private fun nodeField(node: Ptr<Unit>, language: Boolean, value: String?) {
+    val text = value ?: return
+    checkTextValue(text)
+    @Unsafe {
+        text
+            .withUtf8Bytes { bytes, n ->
+                @Unsafe {
+                    if (!setNodeField(node, language, bytes, n))
+                        throw PdfException(PdfError.OutputFailure, "set PDF structure field")
+                }
+            }
+    }
+}
+
+/** The native tree borrows no strings. Limit recursion and reject shared or cyclic nodes by ID. */
+internal class Structure(private val output: Ptr<Unit>, private val maximum: Long) {
+    private val ids = HashSet<Int>()
+
+    fun install(root: PdfStructureNode?) {
+        val node = root ?: return
+        if (node.role != PdfRole.Document) invalid("PDF structure root must be Document")
+        insert(node, None, 1)
+    }
+
+    fun checkId(id: Int) {
+        if (!ids.contains(id)) invalid("undeclared PDF structure id")
+    }
+
+    private fun insert(element: PdfStructureNode, parent: Ptr<Unit>?, depth: Int) {
+        if (depth > 128 || ids.size >= maximum)
+            throw PdfException(PdfError.LimitExceeded, "PDF structure limit")
+        if (element.id <= 0 || ids.contains(element.id))
+            invalid("invalid or duplicate PDF structure id")
+        if (depth > 1 && element.role == PdfRole.Document) invalid("nested PDF document role")
+        ids.add(element.id)
+        @Unsafe {
+            val node = element
+                .role
+                .name()
+                .withUtf8Bytes { bytes, n ->
+                    @Unsafe {
+                        return@withUtf8Bytes addNode(output, parent, element.id, bytes, n)
+                    }
+                } ?:
+                throw PdfException(PdfError.OutputFailure, "create PDF structure node")
+            nodeField(node, false, element.alt)
+            nodeField(node, true, element.language)
+            for (child in element.children)
+                insert(child, Some(node), depth + 1)
+        }
+    }
+}
+
+internal enum AnnotationKind {
+    Url, Destination, Link
+}
+
+private fun AnnotationKind.code(): Int = when (this) {
+    case Url -> 0
+    case Destination -> 1
+    case Link -> 2
+}
+
+private fun checkAnnotation(kind: AnnotationKind, text: String, r: Rect) {
+    if (text.byteLength == 0L || text.byteLength > 65535L) invalid("invalid PDF annotation length")
+    for (c in text) {
+        if (c.code < 33 || c.code > 126) invalid("PDF annotation must use printable escaped ASCII")
+    }
+    if (kind ==
+        AnnotationKind.Url &&
+        !text.startsWith("https://") &&
+        !text.startsWith("http://") &&
+        !text.startsWith("mailto:")
+    )
+        invalid("expected an HTTP, HTTPS or mailto PDF link")
+    if (!r.x.toFloat().isFinite() ||
+        !r.y.toFloat().isFinite() ||
+        !(r.x + r.width).toFloat().isFinite() ||
+        !(r.y + r.height).toFloat().isFinite()
+    )
+        invalid("non-finite PDF annotation")
+    if (kind !=
+        AnnotationKind.Destination &&
+        (r.width.toFloat() <= 0.0f || r.height.toFloat() <= 0.0f)
+    )
+        invalid("empty PDF link bounds")
+}
+
+/** Collect forward references. No output is delivered with a missing internal destination. */
+internal class Links(private val output: Ptr<Unit>, private val maximum: Long) {
+    private var count = 0L
+    private val destinations = HashSet<String>()
+    private val references = HashSet<String>()
+
+    fun add(kind: AnnotationKind, text: String, rect: Rect) {
+        if (count >= maximum) throw PdfException(PdfError.LimitExceeded, "PDF annotation limit")
+        checkAnnotation(kind, text, rect)
+        if (kind == AnnotationKind.Destination && destinations.contains(text))
+            invalid("duplicate PDF destination")
+        @Unsafe {
+            text
+                .withUtf8Bytes { data, size ->
+                    @Unsafe {
+                        val status = addAnnotation(
+                            output,
+                            kind.code(),
+                            data,
+                            size,
+                            rect.x,
+                            rect.y,
+                            rect.width,
+                            rect.height
+                        )
+                        if (status != 1) throw outputError(status.toLong(), "annotate PDF page")
+                    }
+                }
+        }
+        count += 1L
+        if (kind == AnnotationKind.Destination) destinations.add(text)
+        if (kind == AnnotationKind.Link) references.add(text)
+    }
+
+    fun checkResolved() {
+        for (name in references) {
+            if (!destinations.contains(name)) invalid("undefined PDF destination")
+        }
+    }
+}

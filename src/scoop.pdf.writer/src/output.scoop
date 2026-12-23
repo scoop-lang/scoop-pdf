@@ -1,0 +1,135 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+import scoop.platform.fs.*
+import scoop.platform.io.*
+import scoop.platform.memory.NativeByteBuffer
+
+/** A complete, independently owned PDF. */
+public struct PdfOutput(
+    val bytes: Array<Byte>,
+    val pageCount: Long,
+    val diagnostics: Array<PdfDiagnostic>
+)
+
+/** Returned only after the chosen output destination accepted the complete file. */
+public struct PdfExport(
+    val byteCount: Long,
+    val pageCount: Long,
+    val diagnostics: Array<PdfDiagnostic>
+)
+
+private fun <T> produce(
+    options: PdfWriteOptions,
+    block: (PdfWriter) -> Unit,
+    deliver: (Ptr<Unit>, PdfExport) -> T
+): T {
+    val quality = options.quality()
+    @Unsafe {
+        val output = createOutput(
+            options.maxOutputBytes, options.rasterDpi, quality,
+            options.compression.level(), options.outline.code(), options
+                .rasterizeAlphaGradientsForPrinting, options.archivalMetadata
+        ) ?:
+            throw PdfException(PdfError.OutputFailure, "create PDF output")
+        try {
+            options.configure(output)
+            val structure = Structure(output, options.maxStructureNodes)
+            structure.install(options.structure)
+            val opened = startOutput(output)
+            if (opened != 1) throw outputError(opened.toLong(), "open PDF output")
+            val writer = PdfWriter(output, options, structure)
+            try {
+                block(writer)
+                val summary = writer.finish()
+                return deliver(output, summary)
+            } finally {
+                writer.invalidate()
+            }
+        } finally {
+            dropOutput(output)
+        }
+    }
+}
+
+private fun copyBytes(output: Ptr<Unit>, offset: Long, bytes: Ptr<Byte>, count: Long) {
+    @Unsafe {
+        if (!copyOutput(output, offset, bytes, count))
+            throw PdfException(PdfError.OutputFailure, "copy PDF output")
+    }
+}
+
+public fun writePdf(
+    options: PdfWriteOptions = PdfWriteOptions(),
+    block: (PdfWriter) -> Unit
+): PdfOutput = produce(options, block) { output, summary ->
+    val result = MutableArray<Byte>(summary.byteCount) { _ -> 0.toByte() }
+    @Unsafe {
+        result.withDataPointer { bytes, n -> copyBytes(output, 0L, bytes, n) }
+    }
+    PdfOutput(result.toArray(), summary.pageCount, summary.diagnostics)
+}
+
+// SkPDF must finish before delivery. Copy from the native spool in bounded chunks.
+private fun transfer(output: Ptr<Unit>, size: Long, sink: ByteSink) {
+    NativeByteBuffer
+        .allocate(65536L)
+        .use { buffer ->
+            var offset = 0L
+            while (offset < size) {
+                buffer.clear()
+                val at = offset
+                @Unsafe {
+                    val written = buffer
+                        .withWritableBytes { bytes, available ->
+                            val n = if (size - at < available) size - at else available
+                            copyBytes(output, at, bytes!!, n)
+                            n
+                        }
+                    sink.writeFully(buffer)
+                    offset += written
+                }
+            }
+        }
+    sink.flush()
+}
+
+/** A throwing sink may retain a prefix. The sink is flushed, never closed by this API. */
+public fun writePdfTo(
+    sink: ByteSink,
+    options: PdfWriteOptions = PdfWriteOptions(),
+    block: (PdfWriter) -> Unit
+): PdfExport = produce(options, block) { output, summary ->
+    transfer(output, summary.byteCount, sink)
+    summary
+}
+
+/** Stage beside the destination. On any pre-rename failure the original file stays untouched. */
+public fun writePdfFile(
+    path: Path,
+    options: PdfWriteOptions = PdfWriteOptions(),
+    replaceExisting: Boolean = true,
+    block: (PdfWriter) -> Unit
+): PdfExport = produce(options, block) { output, summary ->
+    if (path.fileName == None) invalid("expected a PDF file path")
+    val parent = path.parent ?: Path.fromString(".")
+    val folder = if (parent == Path.fromString("")) Path.fromString(".") else parent
+    val stage = createTempFile(Some(folder), ".scoop-pdf-")
+    try {
+        File
+            .open(stage, OpenOptions(read = false, write = true))
+            .use { file ->
+                transfer(output, summary.byteCount, file)
+                file.syncAll()
+            }
+        stage.moveTo(path, replaceExisting)
+    } catch (error: Throwable) {
+        try {
+            stage.delete()
+        } catch (_: Throwable) {
+            Unit
+        }
+        throw error
+    }
+    summary
+}
