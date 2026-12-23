@@ -29,5 +29,7 @@ public class PdfException public constructor(
     public val kind: PdfError,
     public val operation: String,
     public val pageIndex: Long? = None,
-    public val backendCode: Long? = None
+    public val backendCode: Long? = None,
+    /** Original managed failure if an adapter translates it to a PDF operation. */
+    public val cause: Throwable? = None
 ) : Exception(Some(operation))

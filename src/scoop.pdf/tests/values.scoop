@@ -22,5 +22,11 @@ private class PdfValueTests {
         assertEquals(1L, error.pageIndex!!)
         assertEquals(120L, error.backendCode!!)
         assertEquals(PdfError.PageFailure, error.kind)
+        when (error.cause) {
+            case None -> Unit
+            case Some(_) -> assertTrue(false)
+        }
+        val wrapped = PdfException(PdfError.InputFailure, "read", cause = Some(error))
+        assertTrue(wrapped.cause!! === error)
     }
 }
