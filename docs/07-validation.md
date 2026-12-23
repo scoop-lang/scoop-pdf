@@ -2,10 +2,14 @@
 
 [← 视图与运行时](06-viewer.md) · [总览](../README.md) · [实施与发布 →](08-roadmap.md)
 
+## 0.1.0 回归套件
+
+[公共值](../src/scoop.pdf/tests)、[reader](../src/scoop.pdf.reader/tests)、[writer](../src/scoop.pdf.writer/tests)和[视图](../src/scoop.pdf.ui/tests)分别验证 API。单元测试覆盖坐标往返、实际像素、几何查询、权限、线程、失败收尾与选区。联合测试使用 [roundtrip](../examples/roundtrip) 的独立应用和 MuPDF 回读。另有[窗口自测](../examples/viewer)，在接受场景后切换选区和页面变换。运行方法见[仓库首页](../README.md)。
+
 <a id="observed"></a>
 ## 已运行的外部实验
 
-本节数据来自两个已有的 Skia 输出文件，验证后端和设计假设。尚无 Scoop PDF 原生桥、阅读器控件或正式测试套件。下面的观察不能替代它们的验收。
+本节数据来自两个已有的 Skia 输出文件，验证后端和设计假设。这些实验早于原生桥和控件，作为回归基线保留。
 
 在 macOS 27.3 ARM64 上用 `pypdfium2 5.16.0` 携带的 PDFium `161.0.8216.0@sourcebuild-toolchained`、系统 PDFKit 和 PyMuPDF 1.28.0 分别回读。另用 Poppler 26.11.0 在 96 dpi 渲染并查看四页。PDFium 来自临时测试依赖，与将来 `scoop-ui-support` 的实际发布制品分开验证。
 
@@ -69,7 +73,7 @@ PY
 
 ## 拟实现的验收矩阵
 
-以下均为未来测试，不计作已通过。
+下表是长期验收目标，单个测试通过不能推断该行所有场景均已覆盖。
 
 | 编号 | 输入或操作 | 必须观察到的结果 |
 | --- | --- | --- |

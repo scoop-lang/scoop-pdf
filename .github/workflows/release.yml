@@ -24,7 +24,15 @@ jobs:
       actions: read
       contents: read
     runs-on: ubuntu-26.04
+    outputs:
+      version: ${{ steps.toolchain.outputs.version }}
     steps:
+      - uses: actions/checkout@v7
+        with:
+          sparse-checkout: .github
+          persist-credentials: false
+      - id: toolchain
+        run: echo "version=$(cat .github/scoop-version)" >> "$GITHUB_OUTPUT"
       - if: github.event_name == 'push'
         name: Require a successful main CI run for this exact commit
         env:
@@ -36,15 +44,12 @@ jobs:
       - if: github.event_name == 'workflow_dispatch'
         run: echo 'Manual runs only produce a candidate.'
 
-  scoop:
-    uses: scoop-lang/scoop-base-cones/.github/workflows/latest-scoop.yml@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
-
   package:
-    needs: [verify, scoop]
+    needs: verify
     uses: ./.github/workflows/publish-cone.yml
     with:
       tag: ${{ inputs.tag || github.ref_name }}
-      scoop-version: ${{ needs.scoop.outputs.version }}
+      scoop-version: ${{ needs.verify.outputs.version }}
       publish: ${{ github.event_name == 'push' }}
     secrets:
       R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}

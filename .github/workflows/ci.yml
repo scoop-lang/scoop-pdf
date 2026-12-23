@@ -10,24 +10,24 @@ permissions:
   contents: read
 
 jobs:
-  scoop:
-    uses: scoop-lang/scoop-base-cones/.github/workflows/latest-scoop.yml@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
-
   plan:
     runs-on: ubuntu-26.04
     outputs:
       tags: ${{ steps.list.outputs.tags }}
+      version: ${{ steps.list.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - id: list
         name: Select every workspace member for packaging
-        run: python3 .github/scripts/workspace.py tags >> "$GITHUB_OUTPUT"
+        run: |
+          echo "version=$(cat .github/scoop-version)" >> "$GITHUB_OUTPUT"
+          python3 .github/scripts/workspace.py tags >> "$GITHUB_OUTPUT"
 
   test:
     name: Test ${{ matrix.target }}
-    needs: scoop
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
@@ -54,7 +54,7 @@ jobs:
           python-version: '3.13'
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
-          version: ${{ needs.scoop.outputs.version }}
+          version: ${{ needs.plan.outputs.version }}
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
@@ -63,14 +63,14 @@ jobs:
         name: Install desktop link dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev xvfb xauth dbus-x11 libegl-mesa0 libgl1-mesa-dri
+          sudo apt-get install -y --no-install-recommends zstd libharfbuzz-dev pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev xvfb xauth dbus-x11 libegl-mesa0 libgl1-mesa-dri libgl1 fonts-dejavu-core
           python -m pip install --only-binary=":all:" pymupdf==1.28.0
       - name: Build and test against this checkout
         working-directory: project
         run: python .github/scripts/workspace.py test --target ${{ matrix.target }} --ui ../ui
 
   candidate:
-    needs: [scoop, plan]
+    needs: plan
     strategy:
       fail-fast: false
       matrix:
@@ -78,4 +78,4 @@ jobs:
     uses: ./.github/workflows/publish-cone.yml
     with:
       tag: ${{ matrix.tag }}
-      scoop-version: ${{ needs.scoop.outputs.version }}
+      scoop-version: ${{ needs.plan.outputs.version }}

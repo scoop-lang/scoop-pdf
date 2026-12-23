@@ -2,6 +2,12 @@
 
 [← 生成与排版](05-writer.md) · [总览](../README.md) · [实测与验收 →](07-validation.md)
 
+## 0.1.0 实现范围
+
+已实现[连续阅读视图](../src/scoop.pdf.ui/README.md)和[可运行示例](../examples/viewer/README.md)。每个视图有一个工作线程，原生桥跨文档串行进入 PDFium。像素缓存在 UI 线程上创建和回收，按字节限制容量，文字快照按页数保留。页面信息延迟读取。视图支持滚轮、逻辑移动、锚定缩放、旋转和跨页复制。斜轮廓与页面、视口相交后再交给控制器。移动端手势、单页模式、全文检索、连续预览分辨率和完整的双向视觉导航留待后续。
+
+下文是整体设计。当前 `goTo(index)` 以页顶为目标，`open` 保留不可变输入，由工作线程复制给原生桥，`close` 会等待当前原生调用结束。示例中的 `present` 使用的是实际 API。
+
 ## 一个视口，一个选择控制器
 
 多页视图可以只保留几页的位图，文档选择必须跨过已经卸载的页。`scoop.pdf.ui` 在同一个 `InputArea` 和配套的 `FocusTarget` 上调用一次 `ComponentScope.textSelection`。所有可见页共用一个 `TextSelectionController<PdfPosition>`。页面格子只提供内容与几何，不能分别竞争焦点和剪贴板命令。
