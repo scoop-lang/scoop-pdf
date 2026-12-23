@@ -1,0 +1,53 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "scoop.pdf.reader"
+version = "0.1.0"
+kind = "library"
+description = "用 PDFium 读取页面、渲染瓦片、命中与提取跨页文字"
+categories = ["graphics", "text"]
+keywords = ["PDF", "文档", "图形", "文字"]
+authors = [{ name = "Chen Xu", email = "windoze@0d0a.com" }]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/scoop-lang/scoop-pdf"
+homepage = "https://scoop-lang.org/"
+documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.pdf.reader/README.md"
+readme = "README.md"
+supported-targets = [
+    "aarch64-apple-darwin",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc-ucrt",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-w64-windows-llvm-mingw-msvcrt",
+    "x86_64-w64-windows-llvm-mingw-ucrt",
+]
+
+[[sources]]
+path = "src"
+
+[[test.sources]]
+path = "tests"
+
+[dependencies]
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.pdf" = "0.1.0"
+"scoop:scoop.text" = "0.1.0"
+"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.platform" = "0.1.0"
+"scoop:scoop.math" = "0.1.0"
+
+[test-dependencies]
+"scoop:scoop.test" = "0.1.0"
+
+[native]
+cxx = true
+cxx_flags = ["-Wmost", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+
+[[native.sources]]
+path = "native/reader.cpp"
+
+[[native.libraries]]
+name = "dl"
+when = {os = "linux"}

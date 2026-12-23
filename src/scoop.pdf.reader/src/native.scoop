@@ -1,0 +1,77 @@
+package scoop.pdf.reader
+
+@CLayout
+internal struct NativePage(
+    val width: Double,
+    val height: Double,
+    val effective: PdfBox,
+    val media: PdfBox,
+    val crop: PdfBox,
+    val rotation: Int,
+    val available: Int
+)
+
+@CLayout
+internal struct NativeCharacter(
+    val bounds: PdfBox,
+    val angle: Double,
+    val code: Int,
+    val flags: Int
+)
+
+@CLayout
+internal struct NativeMatrix(
+    val a: Float,
+    val b: Float,
+    val c: Float,
+    val d: Float,
+    val e: Float,
+    val f: Float
+)
+
+@Extern(name = "scoop_pdf_open")
+internal fun loadDocument(data: Ptr<Byte>, count: Long, password: Ptr<UInt8>, length: Long): Ptr<
+    Unit
+>?
+
+@Extern(name = "scoop_pdf_open_error")
+internal fun lastOpenError(): Int
+
+@Extern(name = "scoop_pdf_close")
+internal fun closeDocument(doc: Ptr<Unit>)
+
+@Extern(name = "scoop_pdf_page_count")
+internal fun countPages(doc: Ptr<Unit>): Int
+
+@Extern(name = "scoop_pdf_permissions")
+internal fun permissionsOf(doc: Ptr<Unit>): Long
+
+@Extern(name = "scoop_pdf_metadata")
+internal fun getMetadata(doc: Ptr<Unit>, key: Int, data: Ptr<Byte>, count: Long): Long
+
+@Extern(name = "scoop_pdf_page_info")
+internal fun getInfo(doc: Ptr<Unit>, index: Int): NativePage
+
+@Extern(name = "scoop_pdf_render")
+internal fun renderPage(
+    doc: Ptr<Unit>,
+    index: Int,
+    width: Int,
+    height: Int,
+    matrix: NativeMatrix,
+    annotations: Boolean,
+    data: Ptr<Byte>,
+    size: Long
+): Boolean
+
+@Extern(name = "scoop_pdf_text")
+internal fun getText(doc: Ptr<Unit>, index: Int, limit: Long): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_char_count")
+internal fun countChars(text: Ptr<Unit>): Long
+
+@Extern(name = "scoop_pdf_character")
+internal fun getChar(text: Ptr<Unit>, index: Long): NativeCharacter
+
+@Extern(name = "scoop_pdf_drop_text")
+internal fun releaseText(text: Ptr<Unit>)

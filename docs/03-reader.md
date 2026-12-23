@@ -4,7 +4,7 @@
 
 ## 入口
 
-`scoop.pdf.reader` 提供同步、可在无窗口进程运行的 API。下方 Scoop 片段为拟议的调用形式，`bytes` 来自调用方。页号从 0 开始，每次调用都检查范围。文档关闭后，已复制的 `PdfRaster` 和 `PdfTextPage` 仍可读取。
+`scoop.pdf.reader` 提供同步、可在无窗口进程运行的 API。下方 Scoop 片段与 [0.1.0 接口](../src/scoop.pdf.reader/README.md)对应，`bytes` 来自调用方。页号从 0 开始，每次调用都检查范围。文档关闭后，已复制的 `PdfRaster` 和 `PdfTextPage` 仍可读取。
 
 ```scoop
 import scoop.pdf.*
@@ -14,7 +14,7 @@ openPdf(bytes).use { doc ->
     if (doc.pageCount > 0L) {
         val info = doc.pageInfo(0L)
         val bitmap = doc.render(0L, PdfRenderRequest(2.0))
-        println(f"page={info.size.width}, pixels={bitmap.width}")
+        println(f"page=${info.size.width}, pixels=${bitmap.width}")
         if (doc.permissions.extractText) {
             val page = doc.textPage(0L)
             println(page.text)
@@ -27,14 +27,16 @@ openPdf(bytes).use { doc ->
 | --- | --- |
 | `openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument` | 取得独立的只读输入所有权，检查长度、打开结果和页数上限。失败不留下文档或临时输入。 |
 | `PdfDocument.id: PdfDocumentId`、`pageCount: Long`、`permissions: PdfPermissions` | 打开后固定的值。空文档可有零页。身份只在本次打开有效。 |
-| `metadata(): PdfMetadata` | 按需读取描述字段。受限字段不伪装成空字符串。 |
-| `pageInfo(index: Long): PdfPageInfo` | 按页求有效尺寸和旋转，成功才缓存。损坏页可以单独失败。 |
+| `metadata(): PdfMetadata` | 按需读取描述字段。PDFium 对缺失与空字段的返回值相同，两者均读作 None。 |
+| `pageInfo(index: Long): PdfPageInfo` | 按页求有效尺寸和旋转。宿主可缓存成功的结果。损坏页可以单独失败。 |
 | `render(index: Long, request: PdfRenderRequest): PdfRaster` | 返回整页或指定像素区域的独立快照，调用方可在无窗口环境直接消费像素。 |
 | `textPage(index: Long): PdfTextPage` | 按[文字规则](04-text.md)生成完整页投影，显式区分无字、部分映射和解析失败。 |
 | `copy(range: PdfRange, options: PdfCopyOptions = PdfCopyOptions()): String` | 读取逻辑页序列，必要时重取已淘汰的中间页。返回完整结果或抛错。 |
 | `close()`、`isClosed` | 实现 `Closeable`。在创建线程幂等关闭。关闭后任何需要后端的调用立即失败。 |
 
 不公开长期持有的原生 page 或 text page。打开文档时无需遍历全部页面。任一页操作在内部持有短期页引用，缓存只延长宿主可回收的生命期。若未来暴露批量访问，也不得让原生指针逃出同步调用。
+
+0.1.0 的 `readRange(range, options)` 与 `copy` 共用读取逻辑，另行返回 `PdfCopiedText(text, hasContent)`。实际选中的页内文字非空时 `hasContent` 为真，自动插入的页间分隔符不计入。
 
 ## 输入、权限与限额
 

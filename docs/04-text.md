@@ -2,6 +2,10 @@
 
 [← 阅读与渲染](03-reader.md) · [总览](../README.md) · [生成与排版 →](05-writer.md)
 
+## 0.1.0 接口与限制
+
+[实现](../src/scoop.pdf.reader/README.md)通过 `scoop.text.TextIndex` 共用 Unicode 边界、UTF-8 与 UTF-16 偏移。公开 `characters` 保留原生序号、字节区间、映射标志和可用轮廓。`lines` 提供 `start / end / visibleEnd`。`fragments` 提供 `start / end / lineIndex / quad / rtl / approximate`。当前按原生换行分行，用相邻位置推断方向，字符框标记为近似。精确倾斜轮廓、双向次插入点和全文搜索属于后续扩展。
+
 ## 先规定什么是原文
 
 阅读端可提供的是**从当前 PDF 得到的逻辑文本投影**。源文档里的软换行、分栏、样式或公式可能已在输出时丢失。首版按 PDFium 文本页顺序提取，保留其对空格与行分隔的判断，记录生成字符和映射问题。禁止按屏幕上的 x、y 排序重建逻辑串。多栏、叠印、隐藏 OCR 层和复杂双向内容有歧义时保留证据并报告限制。
@@ -27,7 +31,7 @@
 | `position(byteOffset: Long, affinity: PdfAffinity = PdfAffinity.Downstream): PdfPosition` | 要求扩展字素边界，包括页首、页尾。 |
 | `hitTest(point: PdfPoint, mode: PdfHitMode = PdfHitMode.Strict): PdfPosition?` | Strict 在空洞、行间和无字页返回 None。Nearest 供已开始的拖选使用。 |
 | `rangeAt(position: PdfPosition, unit: PdfTextUnit): PdfRange?` | `Grapheme / Word / Line`。词段包含标点和空白，行范围包含硬换行。空页返回 None。 |
-| `caret(position: PdfPosition): PdfCaret?` | 返回主插入边及可选的次插入边，每条边为两个 P 点。缺几何时返回 None。 |
+| `caret(position: PdfPosition): PdfCaret?` | 0.1.0 返回主插入边 `start, end`，均为 P 点。缺几何时返回 None。 |
 | `quads(range: PdfRange): Array<PdfQuad>` | 与本页取交，按行和视觉方向拆分。可用于跨页范围。无交集和折叠选区返回空数组。 |
 | `slice(range: PdfRange): String` | 限本页的有序区间，按原始 UTF-8 截取。跨页使用 `PdfDocument.copy`。 |
 

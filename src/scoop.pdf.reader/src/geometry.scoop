@@ -1,0 +1,190 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.math.ceil
+
+internal fun invalid(message: String): Nothing = throw IllegalArgumentException(Some(message))
+
+internal fun checkLimits(accepted: Boolean, operation: String) {
+    if (!accepted) throw PdfException(PdfError.LimitExceeded, operation)
+}
+
+internal fun PdfBox.valid(): Boolean = left.isFinite() &&
+    right.isFinite() &&
+    bottom.isFinite() &&
+    top.isFinite() &&
+    right >
+    left &&
+    top >
+    bottom &&
+    (right - left).isFinite() &&
+    (top - bottom).isFinite()
+
+/** Convert PDF user coordinates into the intrinsic page's top-left coordinate system. */
+public fun PdfPageInfo.pagePoint(x: Double, y: Double): PdfPoint {
+    if (!x.isFinite() || !y.isFinite()) invalid("PDF point must be finite")
+    val box = effectiveBox
+    val u = (x - box.left) / (box.right - box.left)
+    val v = (box.top - y) / (box.top - box.bottom)
+    val w = size.width
+    val h = size.height
+    return when (intrinsicRotation) {
+        case R0 -> PdfPoint(u * w, v * h)
+        case R90 -> PdfPoint((1.0 - v) * w, u * h)
+        case R180 -> PdfPoint((1.0 - u) * w, (1.0 - v) * h)
+        case R270 -> PdfPoint(v * w, (1.0 - u) * h)
+    }
+}
+
+/** Inverse of pagePoint. User rotations in a viewer are separate. */
+public fun PdfPageInfo.userPoint(point: PdfPoint): PdfPoint {
+    if (!point.x.isFinite() || !point.y.isFinite()) invalid("PDF point must be finite")
+    val x = point.x / size.width
+    val y = point.y / size.height
+    val uv = when (intrinsicRotation) {
+        case R0 -> PdfPoint(x, y)
+        case R90 -> PdfPoint(y, 1.0 - x)
+        case R180 -> PdfPoint(1.0 - x, 1.0 - y)
+        case R270 -> PdfPoint(1.0 - y, x)
+    }
+    val box = effectiveBox
+    return PdfPoint(
+        box.left + uv.x * (box.right - box.left),
+        box.top - uv.y * (box.top - box.bottom)
+    )
+}
+
+internal fun NativePage.info(id: PdfDocumentId, index: Long): PdfPageInfo {
+    if (!effective.valid() ||
+        !width.isFinite() ||
+        !height.isFinite() ||
+        width <=
+        0.0 ||
+        height <=
+        0.0 ||
+        rotation <
+        0 ||
+        rotation >
+        3
+    )
+        throw PdfException(PdfError.PageFailure, "read PDF page dimensions", Some(index))
+    val turn = when (rotation) {
+        case 1 -> PdfTurn.R90
+        case 2 -> PdfTurn.R180
+        case 3 -> PdfTurn.R270
+        else -> PdfTurn.R0
+    }
+    val paper = if ((available and 1) != 0 && media.valid()) Some(media) else None
+    val clip = if ((available and 2) != 0 && crop.valid()) Some(crop) else None
+    return PdfPageInfo(id, index, paper, clip, effective, turn, PdfPageSize(width, height))
+}
+
+private fun pixels(length: Double, scale: Double): Int {
+    val n = ceil(length * scale)
+    // A float matrix must still be able to address consecutive pixels.
+    checkLimits(n.isFinite() && n >= 1.0 && n <= 16777216.0, "PDF page exceeds raster precision")
+    return n.toInt()
+}
+
+/** Full integer pixel extent, independent of the optional tile region. */
+public fun PdfPageInfo.pixelBounds(request: PdfRenderRequest): PdfPixelRect {
+    val scale = request.pixelsPerUnit
+    if (!scale.isFinite() || !scale.toFloat().isFinite() || scale.toFloat() <= 0.0f)
+        invalid("invalid PDF raster scale")
+    val w = pixels(size.width, scale)
+    val h = pixels(size.height, scale)
+    return if (request.turn == PdfTurn.R90 || request.turn == PdfTurn.R270)
+        PdfPixelRect(0, 0, h, w)
+    else
+        PdfPixelRect(0, 0, w, h)
+}
+
+private fun matrix(size: PdfPageSize, request: PdfRenderRequest, r: PdfPixelRect): NativeMatrix {
+    val s = request.pixelsPerUnit
+    val f = s.toFloat()
+    val x = r.x.toFloat()
+    val y = r.y.toFloat()
+    val w = size.width * s
+    val h = size.height * s
+    return when (request.turn) {
+        case R0 -> NativeMatrix(f, 0.0f, 0.0f, f, -x, -y)
+        case R90 -> NativeMatrix(0.0f, f, -f, 0.0f, (h - r.x.toDouble()).toFloat(), -y)
+        case R180 ->
+            NativeMatrix(
+                -f,
+                0.0f,
+                0.0f,
+                -f,
+                (w - r.x.toDouble()).toFloat(),
+                (h - r.y.toDouble()).toFloat()
+            )
+        case R270 -> NativeMatrix(0.0f, -f, f, 0.0f, -x, (w - r.y.toDouble()).toFloat())
+    }
+}
+
+internal fun rasterize(
+    doc: Ptr<Unit>,
+    info: PdfPageInfo,
+    request: PdfRenderRequest,
+    limits: PdfReadLimits
+): PdfRaster {
+    val full = info.pixelBounds(request)
+    val r = request.region ?: full
+    if (r.x <
+        0 ||
+        r.y <
+        0 ||
+        r.width <=
+        0 ||
+        r.height <=
+        0 ||
+        r.x >
+        full.width -
+        r.width ||
+        r.y >
+        full.height -
+        r.height
+    )
+        invalid("PDF tile outside page")
+    val width = r.width.toLong()
+    val height = r.height.toLong()
+    val stride = width * 4L
+    checkLimits(
+        height <=
+            limits.maxPixels /
+            width &&
+            height <=
+            limits.maxBitmapBytes /
+            stride &&
+            height <=
+            Int.MAX_VALUE.toLong() /
+            stride,
+        "PDF raster exceeds limits"
+    )
+    val transform = matrix(info.size, request, r)
+    val result = MutableArray<Byte>(height * stride) { _ -> 0.toByte() }
+    @Unsafe {
+        result
+            .withDataPointer { data, count ->
+                @Unsafe {
+                    if (!renderPage(
+                        doc,
+                        info.index.toInt(),
+                        r.width,
+                        r.height,
+                        transform,
+                        request.annotations,
+                        data,
+                        count
+                    )
+                    )
+                        throw PdfException(
+                            PdfError.PageFailure,
+                            "render PDF page",
+                            Some(info.index)
+                        )
+                }
+            }
+    }
+    return PdfRaster(info.documentId, info.index, r, stride, result.toArray())
+}

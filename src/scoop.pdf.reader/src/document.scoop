@@ -1,0 +1,254 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.platform.concurrent.currentThreadId
+
+/** hasContent ignores synthetic page separators but counts any actual selected characters. */
+public struct PdfCopiedText(val text: String, val hasContent: Boolean)
+
+private fun checkLimits(limits: PdfReadLimits) {
+    if (limits.maxInputBytes <=
+        0L ||
+        limits.maxPages <=
+        0L ||
+        limits.maxBitmapBytes <=
+        0L ||
+        limits.maxPixels <=
+        0L ||
+        limits.maxCharsPerPage <=
+        0L ||
+        limits.maxTextBytesPerPage <=
+        0L ||
+        limits.maxCopyBytes <=
+        0L
+    )
+        invalid("PDF limits must be positive")
+}
+
+private fun openFailure(code: Int): PdfException {
+    val kind = when (code) {
+        case 2 -> PdfError.InputFailure
+        case 3 -> PdfError.InvalidDocument
+        case 4 -> PdfError.PasswordRequiredOrInvalid
+        case 5 -> PdfError.Unsupported
+        else -> PdfError.BackendFailure
+    }
+    val message = if (code == -1)
+        "PDFium unavailable. Install the matching library beside the executable or set SCOOP_PDFIUM_LIBRARY to its absolute file path"
+    else
+        "open PDF"
+    return PdfException(kind, message, None, Some(code.toLong()))
+}
+
+/** Open from a private copy. Only the calling thread may use or close the document. */
+public fun openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument {
+    val limits = options.limits
+    checkLimits(limits)
+    if (bytes.size == 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF")
+    checkLimits(bytes.size <= limits.maxInputBytes, "PDF input exceeds limit")
+    val password = options.password ?: ""
+    for (ch in password) {
+        if (ch.code == 0) invalid("PDF password contains NUL")
+    }
+    @Unsafe {
+        val pointer = bytes
+            .withDataPointer { data, size ->
+                @Unsafe {
+                    return@withDataPointer password
+                        .withUtf8Bytes { pass, count ->
+                            @Unsafe {
+                                return@withUtf8Bytes loadDocument(data, size, pass, count)
+                            }
+                        }
+                }
+            } ?:
+            throw openFailure(lastOpenError())
+        try {
+            val pages = countPages(pointer).toLong()
+            if (pages < 0L) throw PdfException(PdfError.InvalidDocument, "invalid PDF page count")
+            checkLimits(pages <= limits.maxPages, "too many PDF pages")
+            val flags = permissionsOf(pointer)
+            val extract = (flags and 16L) != 0L
+            return PdfDocument(
+                pointer,
+                pages,
+                PdfPermissions(extract, extract, (flags and 512L) != 0L, (flags and 4L) != 0L),
+                limits
+            )
+        } catch (error: Throwable) {
+            closeDocument(pointer)
+            throw error
+        }
+    }
+}
+
+/** Synchronous, owner-thread access. Values returned by render and textPage survive close. */
+public class PdfDocument internal constructor(
+    private val pointer: Ptr<Unit>,
+    public val pageCount: Long,
+    public val permissions: PdfPermissions,
+    public val limits: PdfReadLimits
+) : Closeable {
+    public val id = PdfDocumentId()
+    private val owner = currentThreadId()
+    private var closed = false
+    public val isClosed: Boolean get() = closed
+
+    private fun checkOwner() {
+        if (owner != currentThreadId())
+            throw IllegalStateException(Some("PDF operation requires its owner thread"))
+    }
+    private fun checkOpen() {
+        checkOwner()
+        if (closed) throw IllegalStateException(Some("PDF document is closed"))
+    }
+    private fun checkIndex(index: Long) {
+        checkOpen()
+        if (index < 0L || index >= pageCount) invalid("PDF page index out of bounds")
+    }
+    private fun checkText() {
+        if (!permissions.extractText)
+            throw PdfException(PdfError.PermissionDenied, "extract PDF text")
+    }
+
+    public override fun close() {
+        checkOwner()
+        if (closed) return
+        closed = true
+        @Unsafe {
+            closeDocument(pointer)
+        }
+    }
+    /** Missing and explicitly empty Info fields are indistinguishable in PDFium and return None. */
+    public fun metadata(): PdfMetadata {
+        checkOpen()
+        return PdfMetadata(field(0), field(1), field(2), field(3), field(4))
+    }
+
+    private fun field(key: Int): String? {
+        @Unsafe {
+            val probe = MutableArray<Byte>(1L) { _ -> 0.toByte() }
+            val size = probe
+                .withDataPointer { p, _ ->
+                    @Unsafe {
+                        return@withDataPointer getMetadata(pointer, key, p, 0L)
+                    }
+                }
+            if (size == 0L || size == 2L) return None
+            if (size < 2L || size % 2L != 0L)
+                throw PdfException(PdfError.InputFailure, "invalid PDF metadata length")
+            checkLimits(
+                size <= limits.maxTextBytesPerPage && size <= Int.MAX_VALUE.toLong(),
+                "PDF metadata exceeds limit"
+            )
+            val bytes = MutableArray<Byte>(size) { _ -> 0.toByte() }
+            bytes
+                .withDataPointer { p, n ->
+                    @Unsafe {
+                        if (getMetadata(pointer, key, p, n) != n)
+                            throw PdfException(PdfError.InputFailure, "read PDF metadata")
+                    }
+                }
+            return Some(decodeField(bytes))
+        }
+    }
+
+    /** Display size includes crop and intrinsic rotation. */
+    public fun pageInfo(index: Long): PdfPageInfo {
+        checkIndex(index)
+        @Unsafe {
+            return getInfo(pointer, index.toInt()).info(id, index)
+        }
+    }
+
+    /** Render only the requested tile, without allocating a full-page intermediate bitmap. */
+    public fun render(index: Long, request: PdfRenderRequest): PdfRaster = rasterize(
+        pointer,
+        pageInfo(index),
+        request,
+        limits
+    )
+
+    /** Extract a detached projection with original source records and page-relative geometry. */
+    public fun textPage(index: Long): PdfTextPage {
+        checkIndex(index)
+        checkText()
+        val info = pageInfo(index)
+        @Unsafe {
+            val text = getText(pointer, index.toInt(), limits.maxCharsPerPage) ?:
+                throw PdfException(PdfError.TextFailure, "open PDF text page", Some(index))
+            try {
+                val count = countChars(text)
+                checkLimits(count != -2L, "too many PDF characters")
+                if (count < 0L)
+                    throw PdfException(PdfError.TextFailure, "read PDF characters", Some(index))
+                return projectText(info, count, limits.maxTextBytesPerPage) { i ->
+                    @Unsafe {
+                        return@projectText getChar(text, i)
+                    }
+                }
+            } finally {
+                releaseText(text)
+            }
+        }
+    }
+
+    /** Read a half-open range. Insert one separator per page transition, even across empty pages. */
+    public fun copy(range: PdfRange, options: PdfCopyOptions = PdfCopyOptions()): String =
+        readRange(range, options).text
+
+    /** Return text and a separate flag for the presence of actual selected content. */
+    public fun readRange(
+        range: PdfRange,
+        options: PdfCopyOptions = PdfCopyOptions()
+    ): PdfCopiedText {
+        checkIndex(range.start.pageIndex)
+        checkIndex(range.end.pageIndex)
+        checkText()
+        if (!permissions.copy) throw PdfException(PdfError.PermissionDenied, "copy PDF text")
+        range.check(id)
+        var remaining = limits.maxCopyBytes
+        val result = StringBuilder()
+        var hasContent = false
+        for (i in range.start.pageIndex..range.end.pageIndex) {
+            if (i != range.start.pageIndex) {
+                checkLimits(options.pageSeparator.byteLength <= remaining, "PDF copy exceeds limit")
+                remaining -= options.pageSeparator.byteLength
+                result.append(options.pageSeparator)
+            }
+            val part = textPage(i).clippedText(range)
+            checkLimits(part.byteLength <= remaining, "PDF copy exceeds limit")
+            remaining -= part.byteLength
+            if (part.byteLength > 0L) hasContent = true
+            result.append(part)
+        }
+        return PdfCopiedText(result.toString(), hasContent)
+    }
+}
+
+private fun unitAt(bytes: MutableArray<Byte>, index: Long): Int = (bytes[index].toInt() and 255) +
+    (bytes[index + 1L].toInt() and 255) *
+    256
+
+private fun decodeField(bytes: MutableArray<Byte>): String {
+    val result = StringBuilder()
+    val end = bytes.size - 2L
+    var i = 0L
+    while (i < end) {
+        val first = unitAt(bytes, i)
+        i += 2L
+        if (first >= 0xd800 && first <= 0xdbff && i < end) {
+            val second = unitAt(bytes, i)
+            if (second >= 0xdc00 && second <= 0xdfff) {
+                result.append((0x10000 + (first - 0xd800) * 1024 + (second - 0xdc00)).toChar())
+                i += 2L
+                continue
+            }
+        }
+        if (first >= 0xd800 && first <= 0xdfff)
+            result.append('\ufffd')
+        else
+            result.append(first.toChar())
+    }
+    return result.toString()
+}

@@ -1,0 +1,92 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.test.*
+import scoop.math.abs
+
+private fun page(turn: PdfTurn): PdfPageInfo {
+    val box = PdfBox(10.0, 20.0, 290.0, 170.0)
+    val swapped = turn == PdfTurn.R90 || turn == PdfTurn.R270
+    val size = if (swapped) PdfPageSize(150.0, 280.0) else PdfPageSize(280.0, 150.0)
+    return PdfPageInfo(PdfDocumentId(), 0L, None, Some(box), box, turn, size)
+}
+
+private fun near(a: Double, b: Double) {
+    assertTrue(abs(a - b) < 0.00001)
+}
+
+@Test
+private class ProjectionTests {
+    @Test
+    fun cropAndRotation() {
+        val turns = [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]
+        val expected = [
+            PdfPoint(50.0, 110.0),
+            PdfPoint(40.0, 50.0),
+            PdfPoint(230.0, 40.0),
+            PdfPoint(110.0, 230.0)
+        ]
+        for (i in 0L..<4L) {
+            val info = page(turns[i])
+            val p = info.pagePoint(60.0, 60.0)
+            near(p.x, expected[i].x)
+            near(p.y, expected[i].y)
+            val original = info.userPoint(p)
+            near(60.0, original.x)
+            near(60.0, original.y)
+            for (j in 0L..<4L) {
+                val full = info.pixelBounds(PdfRenderRequest(2.0, turns[j]))
+                assertEquals(if ((i + j) % 2L == 0L) 560 else 300, full.width)
+                assertEquals(if ((i + j) % 2L == 0L) 300 else 560, full.height)
+            }
+        }
+    }
+
+    @Test
+    fun characterProjection() {
+        val values = [65, 0x4e2d, 101, 0x301, 13, 10, 66, 0xd83d, 0xde00]
+        val info = page(PdfTurn.R0)
+        val text = projectText(info, values.size, 13L) { i ->
+            val x = 10.0 + i.toDouble() * 5.0
+            NativeCharacter(PdfBox(x, 25.0, x + 4.0, 30.0), 0.0, values[i], 4)
+        }
+        assertEquals("A中e\u0301\nB😀", text.text)
+        assertEquals(13L, text.index.utf8Length)
+        assertEquals(8L, text.index.utf16Length)
+        assertEquals(9L, text.characters.size)
+        assertEquals(7L, text.characters[4L].start)
+        assertEquals(7L, text.characters[5L].start)
+        assertEquals(8L, text.characters[5L].end)
+        assertEquals(9L, text.characters[8L].start)
+        assertEquals(13L, text.characters[8L].end)
+        assertEquals(2L, text.lines.size)
+        assertEquals("A中e\u0301\n", text.slice(text.rangeAt(text.position(0L), PdfTextUnit.Line)!!))
+        assertEquals("B😀", text.slice(text.rangeAt(text.position(8L), PdfTextUnit.Line)!!))
+        assertEquals(
+            "A中e\u0301\n",
+            text.slice(text.rangeAt(text.position(8L, PdfAffinity.Upstream), PdfTextUnit.Line)!!)
+        )
+        assertEquals(2L, text.quads(PdfRange(text.position(4L), text.position(7L))).size)
+        assertFailsWith<IllegalArgumentException> { text.position(5L) }
+        assertFailsWith<IllegalArgumentException> { text.position(10L) }
+        assertFailsWith<PdfException> {
+            projectText(info, values.size, 12L) { i ->
+                NativeCharacter(info.effectiveBox, 0.0, values[i], 0)
+            }
+        }
+    }
+    @Test
+    fun missingAndEmpty() {
+        val info = page(PdfTurn.R0)
+        val empty = projectText(info, 0L, 20L) { _ -> throw IllegalStateException() }
+        assertEquals(PdfTextStatus.Empty, empty.status)
+        assertTrue(empty.hitTest(PdfPoint(1.0, 1.0), PdfHitMode.Nearest) == None)
+        assertTrue(empty.rangeAt(empty.position(0L), PdfTextUnit.Line) == None)
+        val partial = projectText(info, 1L, 20L) { _ ->
+            NativeCharacter(info.effectiveBox, 0.0, 0, 2)
+        }
+        assertEquals(PdfTextStatus.Partial, partial.status)
+        assertEquals("\ufffd", partial.text)
+        assertTrue(partial.characters[0L].mappingError)
+    }
+}

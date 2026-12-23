@@ -1,0 +1,125 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.test.*
+import scoop.compiler.includeBytes
+
+private fun sample(): Array<Byte> = includeBytes("data/registry-text-output.pdf")
+
+@Test
+private class ReaderTests {
+    @Test
+    fun pagesAndLifetime() {
+        val doc = openPdf(sample())
+        val text = doc
+            .use { d ->
+                assertEquals(2L, d.pageCount)
+                assertEquals(PdfPageSize(300.0, 180.0), d.pageInfo(0L).size)
+                assertEquals(PdfPageSize(350.0, 180.0), d.pageInfo(1L).size)
+                assertTrue(d.permissions.copy)
+                assertTrue(d.permissions.extractText)
+                assertTrue(d.metadata().title == None)
+                assertFailsWith<IllegalArgumentException> { d.pageInfo(2L) }
+                d.textPage(0L)
+            }
+        assertTrue(doc.isClosed)
+        doc.close()
+        assertFailsWith<IllegalStateException> { doc.textPage(0L) }
+        assertEquals("First office 是", text.text)
+        assertEquals(14L, text.characters.size)
+    }
+
+    @Test
+    fun ranges() {
+        openPdf(sample())
+            .use { d ->
+                val first = d.textPage(0L)
+                val second = d.textPage(1L)
+                assertEquals("Second e\u0301", second.text)
+                assertFailsWith<IllegalArgumentException> { second.position(8L) }
+                assertEquals(
+                    "e\u0301",
+                    second.slice(second.rangeAt(second.position(7L), PdfTextUnit.Grapheme)!!)
+                )
+                assertEquals(
+                    "office",
+                    first.slice(first.rangeAt(first.position(7L), PdfTextUnit.Word)!!)
+                )
+                val part = PdfRange(first.position(8L), first.position(9L))
+                assertEquals("f", first.slice(part))
+                val quad = first.quads(part)
+                assertEquals(1L, quad.size)
+                assertEquals(
+                    1L,
+                    first.quads(PdfRange(first.position(7L), first.position(10L))).size
+                )
+                val hit = first.hitTest(quad[0L].p0)!!
+                assertEquals(7L, hit.byteOffset)
+                assertTrue(first.caret(hit) != None)
+                assertTrue(first.hitTest(PdfPoint(0.0, 0.0)) == None)
+                assertTrue(first.hitTest(PdfPoint(0.0, 0.0), PdfHitMode.Nearest) != None)
+                val range = PdfRange(first.position(6L), second.position(6L))
+                assertEquals("office 是\nSecond", d.copy(range))
+                assertEquals("office 是/Second", d.copy(range, PdfCopyOptions("/")))
+                assertTrue(d.readRange(range).hasContent)
+                assertFailsWith<IllegalArgumentException> { first.slice(range) }
+                assertFailsWith<IllegalArgumentException> {
+                    d.copy(PdfRange(range.end, range.start))
+                }
+                openPdf(sample())
+                    .use { other ->
+                        assertFailsWith<IllegalArgumentException> { other.copy(range) }
+                    }
+            }
+    }
+
+    @Test
+    fun fullAndTiled() {
+        openPdf(sample())
+            .use { doc ->
+                val turns = [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]
+                val px = [120, 120, 480, 240]
+                val py = [240, 120, 120, 480]
+                for (i in 0L..<4L) {
+                    val full = doc.render(0L, PdfRenderRequest(2.0, turns[i]))
+                    val tile = PdfPixelRect(px[i] - 16, py[i] - 16, 32, 32)
+                    val crop = doc.render(0L, PdfRenderRequest(2.0, turns[i], Some(tile)))
+                    assertEquals(128L, crop.rowBytes)
+                    val pos = 16L * crop.rowBytes + 64L
+                    assertEquals(0, crop.pixels[pos].toInt())
+                    assertEquals(0, crop.pixels[pos + 1L].toInt())
+                    assertEquals(255.toByte(), crop.pixels[pos + 2L])
+                    assertEquals(255.toByte(), crop.pixels[pos + 3L])
+                    for (y in 0L..<32L) {
+                        val row = (y + tile.y.toLong()) * full.rowBytes + tile.x.toLong() * 4L
+                        for (x in 0L..<128L)
+                            assertEquals(full.pixels[row + x], crop.pixels[y * 128L + x])
+                    }
+                }
+            }
+    }
+
+    @Test
+    fun limits() {
+        assertFailsWith<PdfException> { openPdf([]) }
+        assertFailsWith<PdfException> { openPdf("bad PDF".toByteArray()) }
+        assertFailsWith<PdfException> {
+            openPdf(sample(), PdfOpenOptions(limits = PdfReadLimits(maxPages = 1L)))
+        }
+        val limits = PdfReadLimits(maxBitmapBytes = 16L, maxCharsPerPage = 10L, maxCopyBytes = 3L)
+        openPdf(sample(), PdfOpenOptions(limits = limits))
+            .use { d ->
+                assertFailsWith<PdfException> { d.textPage(0L) }
+                assertFailsWith<PdfException> { d.render(0L, PdfRenderRequest(1.0)) }
+                assertFailsWith<IllegalArgumentException> { d.render(0L, PdfRenderRequest(0.0)) }
+                assertFailsWith<IllegalArgumentException> {
+                    d.render(0L, PdfRenderRequest(1.0, region = Some(PdfPixelRect(299, 0, 2, 2))))
+                }
+                val tile = d
+                    .render(0L, PdfRenderRequest(1.0, region = Some(PdfPixelRect(298, 178, 2, 2))))
+                assertEquals(16L, tile.pixels.size)
+                val p = d.textPage(1L)
+                assertFailsWith<PdfException> { d.copy(PdfRange(p.position(0L), p.position(6L))) }
+            }
+    }
+}

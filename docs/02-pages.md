@@ -11,7 +11,7 @@
 | `PdfPageSize(width: Double, height: Double)` | 两个正值。生成页按 pt 计，72 pt 为一英寸。读取页按后端实际显示单位计，普通页采用相同的点尺度。 |
 | `PdfMetadata` | `title / author / subject / keywords / creator` 均为 `String?`。缺失与空串分开。只承诺这些描述字段，不承诺原样移植 XMP。 |
 | `PdfDocumentId` | reader 每次打开分配的不透明身份。关闭后再打开相同字节也不相等。文件名、内存地址和缓存摘要都不能用作公开身份。 |
-| `PdfPageInfo` | `documentId, index, mediaBox?, cropBox?, effectiveBox, intrinsicRotation, size`。原始框用 PDF 坐标，size 已反映有效框及固有旋转。 |
+| `PdfPageInfo` | `documentId, index, mediaBox?, cropBox?, effectiveBox, intrinsicRotation, size`。原始框用 PDF 坐标，size 已反映有效框及固有旋转。通过 `pagePoint(x,y)` 与 `userPoint(point)` 互换坐标，`pixelBounds(request)` 求整页像素框。 |
 | `PdfBox(left, bottom, right, top)` | PDF 默认用户空间中的规范化框。缺失原始框返回 None。有效框取后端实际采用的结果。 |
 | `PdfPoint(x,y) / PdfQuad(p0,p1,p2,p3)` | reader 页内显示位置和按轮廓相邻排列的四点。对外均在下文 P 空间。退化轮廓不得伪造宽度。 |
 | `PdfTurn` | `R0 / R90 / R180 / R270`，顺时针四分之一转。文件固有方向与用户额外旋转分别保存。 |

@@ -1,0 +1,142 @@
+package scoop.pdf.reader
+
+import scoop.text.*
+
+private fun scalarSize(code: Int): Long = if (code < 128)
+    1L
+else if (code < 2048) 2L else if (code < 65536) 3L else 4L
+
+private fun angleQuarter(angle: Double): Int {
+    if (!angle.isFinite() || angle < 0.0 || angle > 6.284) return 0
+    return ((angle / 1.5707963267948966 + 0.5).toInt() % 4)
+}
+
+private fun contour(page: PdfPageInfo, c: NativeCharacter): PdfQuad? {
+    val b = c.bounds
+    if ((c.flags and 4) == 0 || !b.valid()) return None
+    val a = page.pagePoint(b.left, b.top)
+    val r = page.pagePoint(b.right, b.top)
+    val d = page.pagePoint(b.right, b.bottom)
+    val l = page.pagePoint(b.left, b.bottom)
+    if (!a.x.isFinite() || !a.y.isFinite() || !d.x.isFinite() || !d.y.isFinite()) return None
+    return Some(
+        when (angleQuarter(c.angle)) {
+            case 1 -> PdfQuad(l, a, r, d)
+            case 2 -> PdfQuad(d, l, a, r)
+            case 3 -> PdfQuad(r, d, l, a)
+            else -> PdfQuad(a, r, d, l)
+        }
+    )
+}
+
+/** One source record may have no geometry. Two records can share one logical scalar. */
+private fun record(
+    info: PdfPageInfo,
+    i: Long,
+    c: NativeCharacter,
+    start: Long,
+    end: Long,
+    mappingError: Boolean
+): PdfCharacter = PdfCharacter(i, start, end, (c.flags and 1) != 0, mappingError, contour(info, c))
+
+/** Keep the UTF-8 projection in backend order. The character loop never reorders by position. */
+internal fun projectText(
+    info: PdfPageInfo,
+    count: Long,
+    limit: Long,
+    read: (Long) -> NativeCharacter
+): PdfTextPage {
+    val text = StringBuilder()
+    val chars = ArrayList<PdfCharacter>()
+    val lines = ArrayList<PdfTextLine>()
+    var line = 0L
+    var i = 0L
+    var offset = 0L
+    var partial = false
+    while (i < count) {
+        val c = read(i)
+        var code = c.code
+        var paired = false
+        if (code == 13) {
+            paired = i + 1L < count && read(i + 1L).code == 10
+            code = 10
+        } else if (code >= 0xd800 && code <= 0xdbff && i + 1L < count) {
+            val other = read(i + 1L).code
+            if (other >= 0xdc00 && other <= 0xdfff) {
+                paired = true
+                code = 0x10000 + (code - 0xd800) * 1024 + (other - 0xdc00)
+            }
+        }
+        val invalid = code <= 0 || code > 0x10ffff || (code >= 0xd800 && code <= 0xdfff)
+        val error = invalid || (c.flags and 2) != 0 || (paired && (read(i + 1L).flags and 2) != 0)
+        if (error) partial = true
+        if (invalid) code = 0xfffd
+        val start = offset
+        val n = scalarSize(code)
+        checkLimits(n <= limit - offset, "PDF text exceeds byte limit")
+        text.append(code.toChar())
+        offset += n
+        chars.add(record(info, i, c, start, offset, error))
+        if (paired) {
+            i += 1L
+            chars.add(record(info, i, read(i), start, offset, error))
+        }
+        if (code == 10) {
+            lines.add(PdfTextLine(line, offset, start))
+            line = offset
+        }
+        i += 1L
+    }
+    if (offset > 0L) lines.add(PdfTextLine(line, offset, offset))
+    val index = TextIndex(text.toString())
+    val status = if (partial)
+        PdfTextStatus.Partial
+    else if (offset == 0L) PdfTextStatus.Empty else PdfTextStatus.Available
+    val records = chars.toArray()
+    val rows = lines.toArray()
+    return PdfTextPage(
+        info.documentId,
+        info.index,
+        status,
+        index,
+        rows,
+        records,
+        geometry(index, rows, records)
+    )
+}
+
+// Fragments use the clockwise corners of the native character bounds. The baseline gesture
+// direction is inferred from neighbours. PDFium cannot recover exact oblique glyph outlines.
+private fun geometry(index: TextIndex, rows: Array<PdfTextLine>, chars: Array<PdfCharacter>): Array<
+    PdfTextFragment
+> {
+    val parts = ArrayList<PdfTextFragment>()
+    var line = 0L
+    for (c in chars) {
+        val q = c.quad ?: continue
+        while (line + 1L < rows.size && c.start >= rows[line].end)
+            line += 1L
+        if (c.start >= rows[line].visibleEnd) continue
+        val start = index.snap(Position(c.start, Affinity.Upstream)).offset
+        val end = index.snap(Position(c.end, Affinity.Downstream)).offset
+        if (parts.size > 0L) {
+            val last = parts[parts.size - 1L]
+            if (last.quad == q && last.lineIndex == line && start <= last.end) {
+                parts[parts.size - 1L] = last.{end: end}
+                continue
+            }
+        }
+        parts.add(PdfTextFragment(start, end, line, q, false, true))
+    }
+    return Array<PdfTextFragment>(parts.size) { i ->
+        val p = parts[i]
+        val q = p.quad
+        val next = i + 1L < parts.size && parts[i + 1L].lineIndex == p.lineIndex
+        val prev = i > 0L && parts[i - 1L].lineIndex == p.lineIndex
+        val adjacent = if (next) parts[i + 1L].quad else if (prev) parts[i - 1L].quad else q
+        val dx = adjacent.p0.x + adjacent.p2.x - q.p0.x - q.p2.x
+        val dy = adjacent.p0.y + adjacent.p2.y - q.p0.y - q.p2.y
+        val advance = dx * (q.p1.x - q.p0.x) + dy * (q.p1.y - q.p0.y)
+        p.{rtl: if (next) advance < 0.0 else advance > 0.0}
+    }
+}

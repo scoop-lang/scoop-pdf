@@ -1,0 +1,135 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+/** Opaque identity of one specific open operation. */
+public class PdfDocumentId internal constructor() : Equals<PdfDocumentId> {
+    public override operator fun equals(other: PdfDocumentId): Boolean = this === other
+}
+
+public struct PdfPermissions(
+    val extractText: Boolean,
+    val copy: Boolean,
+    val accessibility: Boolean,
+    val print: Boolean
+)
+
+public struct PdfReadLimits(
+    val maxInputBytes: Long = 134217728L,
+    val maxPages: Long = 100000L,
+    val maxBitmapBytes: Long = 67108864L,
+    val maxPixels: Long = 16000000L,
+    val maxCharsPerPage: Long = 1000000L,
+    val maxTextBytesPerPage: Long = 16777216L,
+    val maxCopyBytes: Long = 8388608L
+)
+
+public struct PdfOpenOptions(
+    val password: String? = None,
+    val limits: PdfReadLimits = PdfReadLimits()
+)
+
+public struct PdfCopyOptions(val pageSeparator: String = "\n")
+
+/** Clockwise quarter turns. The page's intrinsic turn is already included in its size. */
+public enum PdfTurn {
+    R0, R90, R180, R270
+}
+
+public struct PdfPoint(val x: Double, val y: Double)
+
+public struct PdfQuad(val p0: PdfPoint, val p1: PdfPoint, val p2: PdfPoint, val p3: PdfPoint)
+
+@CLayout
+public struct PdfBox(val left: Double, val bottom: Double, val right: Double, val top: Double)
+
+public struct PdfPageInfo(
+    val documentId: PdfDocumentId,
+    val index: Long,
+    val mediaBox: PdfBox?,
+    val cropBox: PdfBox?,
+    val effectiveBox: PdfBox,
+    val intrinsicRotation: PdfTurn,
+    val size: PdfPageSize
+)
+
+/** Integer, half-open area in the pixel grid of the full page after all rotations. */
+public struct PdfPixelRect(val x: Int, val y: Int, val width: Int, val height: Int)
+
+public struct PdfRenderRequest(
+    val pixelsPerUnit: Double,
+    val turn: PdfTurn = PdfTurn.R0,
+    val region: PdfPixelRect? = None,
+    val annotations: Boolean = false
+)
+
+/** Independent opaque BGRA8 rows, top to bottom. */
+public struct PdfRaster(
+    val documentId: PdfDocumentId,
+    val pageIndex: Long,
+    val region: PdfPixelRect,
+    val rowBytes: Long,
+    val pixels: Array<Byte>
+) {
+    public val width: Int get() = region.width
+    public val height: Int get() = region.height
+}
+
+public enum PdfAffinity {
+    Upstream, Downstream
+}
+
+public enum PdfTextStatus {
+    Available, Empty, Partial
+}
+
+public enum PdfTextUnit {
+    Grapheme, Word, Line
+}
+
+public enum PdfHitMode {
+    Strict, Nearest
+}
+
+/** A UTF-8 grapheme boundary in the text projection of a particular page. */
+public class PdfPosition internal constructor(
+    public val documentId: PdfDocumentId,
+    public val pageIndex: Long,
+    public val byteOffset: Long,
+    public val affinity: PdfAffinity
+) : Equals<PdfPosition> {
+    public override operator fun equals(other: PdfPosition): Boolean = documentId ===
+        other.documentId &&
+        pageIndex ==
+        other.pageIndex &&
+        byteOffset ==
+        other.byteOffset &&
+        affinity ==
+        other.affinity
+}
+
+public struct PdfRange(val start: PdfPosition, val end: PdfPosition)
+
+public struct PdfCaret(val start: PdfPoint, val end: PdfPoint)
+
+/** Page-relative byte offsets. End includes a terminating newline if present. */
+public struct PdfTextLine(val start: Long, val end: Long, val visibleEnd: Long)
+
+public struct PdfTextFragment(
+    val start: Long,
+    val end: Long,
+    val lineIndex: Long,
+    val quad: PdfQuad,
+    val rtl: Boolean,
+    val approximate: Boolean
+)
+
+/** Native record to projected UTF-8 bytes. CR and LF may cover the same output range. */
+public struct PdfCharacter(
+    val nativeIndex: Long,
+    val start: Long,
+    val end: Long,
+    val generated: Boolean,
+    val mappingError: Boolean,
+    val quad: PdfQuad?
+)

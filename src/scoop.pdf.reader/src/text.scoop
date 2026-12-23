@@ -1,0 +1,209 @@
+package scoop.pdf.reader
+
+import scoop.text.*
+import scoop.math.min
+import scoop.math.max
+
+internal fun PdfRange.check(id: PdfDocumentId) {
+    if (start.documentId !==
+        id ||
+        end.documentId !==
+        id ||
+        start.pageIndex >
+        end.pageIndex ||
+        (start.pageIndex == end.pageIndex && start.byteOffset > end.byteOffset)
+    )
+        invalid("invalid or mixed PDF range")
+}
+
+private fun preferred(p: PdfPosition): Position = Position(
+    p.byteOffset, if (p.affinity == PdfAffinity.Upstream) Affinity.Upstream else Affinity.Downstream
+)
+
+// Bound short runs rather than a dense page grid. Every fragment is stored once, including
+// page-sized or malformed boxes. Strict and nearest queries use the same conservative bounds.
+private struct Span(
+    val first: Long,
+    val end: Long,
+    val left: Double,
+    val top: Double,
+    val right: Double,
+    val bottom: Double
+) {
+    fun distance(p: PdfPoint): Double {
+        val dx = max(0.0, max(left - p.x, p.x - right))
+        val dy = max(0.0, max(top - p.y, p.y - bottom))
+        return dx * dx + dy * dy
+    }
+}
+
+private fun bounds(parts: Array<PdfTextFragment>): Array<Span> = Array<Span>(
+    (parts.size + 31L) / 32L
+) { block ->
+    val first = block * 32L
+    val end = min(first + 32L, parts.size)
+    var left = Double.MAX_VALUE
+    var top = Double.MAX_VALUE
+    var right = -Double.MAX_VALUE
+    var bottom = -Double.MAX_VALUE
+    for (i in first..<end) {
+        val q = parts[i].quad
+        left = min(left, min(q.p0.x, q.p2.x))
+        top = min(top, min(q.p0.y, q.p2.y))
+        right = max(right, max(q.p0.x, q.p2.x))
+        bottom = max(bottom, max(q.p0.y, q.p2.y))
+    }
+    Span(first, end, left, top, right, bottom)
+}
+
+/** Detached page projection. UTF-8 offsets, source records, quads and line membership are immutable. */
+public class PdfTextPage internal constructor(
+    public val documentId: PdfDocumentId,
+    public val pageIndex: Long,
+    public val status: PdfTextStatus,
+    public val index: TextIndex,
+    public val lines: Array<PdfTextLine>,
+    public val characters: Array<PdfCharacter>,
+    public val fragments: Array<PdfTextFragment>
+) {
+    public val text: String get() = index.text
+    private val spans = bounds(fragments)
+    private fun firstEnd(offset: Long): Long {
+        var low = 0L
+        var high = fragments.size
+        while (low < high) {
+            val mid = low + (high - low) / 2L
+            if (fragments[mid].end < offset) low = mid + 1L else high = mid
+        }
+        return low
+    }
+
+    /** Positions can only be made at extended grapheme boundaries. */
+    public fun position(
+        byteOffset: Long,
+        affinity: PdfAffinity = PdfAffinity.Downstream
+    ): PdfPosition {
+        if (!index.isGrapheme(byteOffset)) invalid("invalid PDF grapheme boundary")
+        return PdfPosition(documentId, pageIndex, byteOffset, affinity)
+    }
+    private fun validate(p: PdfPosition) {
+        if (p.documentId !==
+            documentId ||
+            p.pageIndex !=
+            pageIndex ||
+            !index.isGrapheme(p.byteOffset)
+        )
+            invalid("mismatched PDF text position")
+    }
+    private fun intersection(range: PdfRange): ByteRange {
+        range.check(documentId)
+        if (range.start.pageIndex > pageIndex || range.end.pageIndex < pageIndex)
+            return ByteRange(0L, 0L)
+        if (range.start.pageIndex == pageIndex) validate(range.start)
+        if (range.end.pageIndex == pageIndex) validate(range.end)
+        return ByteRange(
+            if (range.start.pageIndex == pageIndex) range.start.byteOffset else 0L,
+            if (range.end.pageIndex == pageIndex) range.end.byteOffset else index.utf8Length
+        )
+    }
+
+    internal fun clippedText(range: PdfRange): String = index.slice(intersection(range))
+
+    /** Slice this page. Use PdfDocument.copy for ranges crossing a page boundary. */
+    public fun slice(range: PdfRange): String {
+        validate(range.start)
+        validate(range.end)
+        return clippedText(range)
+    }
+
+    public fun rangeAt(position: PdfPosition, unit: PdfTextUnit): PdfRange? {
+        validate(position)
+        val origin = preferred(position)
+        val bytes = when (unit) {
+            case Grapheme -> index.graphemeAt(origin)
+            case Word -> index.wordAt(origin)
+            case Line -> lineAt(position)
+        } ?:
+            return None
+        val start = index.snap(Position(bytes.start, Affinity.Upstream)).offset
+        val end = index.snap(Position(bytes.end, Affinity.Downstream)).offset
+        return Some(PdfRange(this.position(start), this.position(end, PdfAffinity.Upstream)))
+    }
+
+    private fun lineAt(p: PdfPosition): ByteRange? {
+        val n = p.byteOffset
+        for (line in lines) {
+            if (n < line.end || (n == line.end && p.affinity == PdfAffinity.Upstream))
+                return Some(ByteRange(line.start, line.end))
+        }
+        if (lines.size == 0L) return None
+        val last = lines[lines.size - 1L]
+        return Some(ByteRange(last.start, last.end))
+    }
+
+    /** Highlight visible source contours only once for a shared glyph such as ffi. */
+    public fun quads(range: PdfRange): Array<PdfQuad> {
+        val selected = intersection(range)
+        if (selected.start == selected.end) return []
+        val output = ArrayList<PdfQuad>()
+        for (i in firstEnd(selected.start)..<fragments.size) {
+            val piece = fragments[i]
+            if (piece.start >= selected.end) break
+            if (piece.end > selected.start) output.add(piece.quad)
+        }
+        return output.toArray()
+    }
+
+    /** No invented internal stops for shared ligature bounds. */
+    public fun caret(position: PdfPosition): PdfCaret? {
+        validate(position)
+        var fallback: PdfCaret? = None
+        for (i in firstEnd(position.byteOffset)..<fragments.size) {
+            val p = fragments[i]
+            if (p.start > position.byteOffset) break
+            if (p.start == position.byteOffset || p.end == position.byteOffset) {
+                val start = p.start == position.byteOffset
+                val q = p.quad
+                val edge = if (start != p.rtl) PdfCaret(q.p0, q.p3) else PdfCaret(q.p1, q.p2)
+                if (start == (position.affinity == PdfAffinity.Downstream)) return Some(edge)
+                fallback = Some(edge)
+            }
+        }
+        return fallback
+    }
+
+    /** Strict hits require actual geometry. Nearest is for an already captured drag. */
+    public fun hitTest(point: PdfPoint, mode: PdfHitMode = PdfHitMode.Strict): PdfPosition? {
+        if (!point.x.isFinite() || !point.y.isFinite()) invalid("invalid PDF hit coordinates")
+        var winner: PdfTextFragment? = None
+        var best = Double.MAX_VALUE
+        for (span in spans) {
+            val minDistance = span.distance(point)
+            if (minDistance >= best || (mode == PdfHitMode.Strict && minDistance > 0.0)) continue
+            for (i in span.first..<span.end) {
+                val piece = fragments[i]
+                val q = piece.quad
+                val dx = max(0.0, max(min(q.p0.x, q.p2.x) - point.x, point.x - max(q.p0.x, q.p2.x)))
+                val dy = max(0.0, max(min(q.p0.y, q.p2.y) - point.y, point.y - max(q.p0.y, q.p2.y)))
+                if (mode == PdfHitMode.Strict && (dx > 0.0 || dy > 0.0)) continue
+                val distance = dx * dx + dy * dy
+                if (distance < best) {
+                    winner = Some(piece)
+                    best = distance
+                    if (distance == 0.0) break
+                }
+            }
+            if (best == 0.0) break
+        }
+        val part = winner ?: return None
+        val q = part.quad
+        val x = q.p1.x - q.p0.x
+        val y = q.p1.y - q.p0.y
+        val end = ((point.x - q.p0.x) * x + (point.y - q.p0.y) * y >= (x * x + y * y) * 0.5) !=
+            part.rtl
+        return if (end)
+            Some(position(part.end, PdfAffinity.Upstream))
+        else
+            Some(position(part.start))
+    }
+}

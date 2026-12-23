@@ -1,0 +1,16 @@
+{
+  "release": "v0.2.0",
+  "revision": "2be387ab2df44893ceeafda0a692c20c48bad941",
+  "version": "162.0.8230.0",
+  "sha256": {
+    "aarch64-apple-darwin": "2ebaa752f8219e8f8f84f2692fe3e0c9bbd2a24e8c8ff857f154968acc91bb52",
+    "aarch64-apple-ios-sim": "630cf3742a8213f5f0a1f386c6664fd46f21956ec0aa1612ac55302d38f58a5e",
+    "aarch64-apple-ios": "57e8cdd4318ec511612c1e3dacc919ffff75ea4ab22712725b3514274de83dc6",
+    "aarch64-unknown-linux-gnu": "f90e90bc9cefa0c5eb4ba563f07990185339ddbc388f13095fc9bde656805b33",
+    "x86_64-apple-darwin": "b0c732a436ea5fdb02bdc9e855bb3a9fb1f6a28c6c5efa85afa115a795f78965",
+    "x86_64-pc-windows-msvc-ucrt": "af56527b1320150310d6446bd37b7346a8f9fa52344b58af25984ce04b88d1dd",
+    "x86_64-unknown-linux-gnu": "bdc8d8af479b14dbe359da9d5b3ba1c6de180829b50e65d4390e33044493ff85",
+    "x86_64-w64-windows-llvm-mingw-msvcrt": "a5b3c36c8277f4ddbe477f2ebd246ead4abb321a2c76da2be156bcb6da8b27f3",
+    "x86_64-w64-windows-llvm-mingw-ucrt": "3298a307aefd581e4791bfa21aecdf66e52f48a0c89e74525806bbdea4f6ecd6"
+  }
+}
