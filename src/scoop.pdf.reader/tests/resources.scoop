@@ -127,3 +127,27 @@ private class ResourceTests {
             .use { doc -> assertFailsWith<PdfException> { doc.render(0L, request) } }
     }
 }
+
+@Test
+private class PlanningTest {
+    @Test
+    fun rasterPrecision() {
+        val page = PdfPageSize(8388608.0, 11.5)
+        val edge = page.rasterBounds(2.0, PdfTurn.R90)!!
+        assertEquals(PdfPixelRect(0, 0, 23, 16777216), edge)
+        assertTrue(page.rasterBounds(2.0001) == None)
+        assertFailsWith<IllegalArgumentException> { page.rasterBounds(Double.NaN) }
+    }
+
+    @Test
+    fun cancelOneOrAll() {
+        val root = PdfCancellation()
+        val first = PdfCancellation(Some(root))
+        val second = PdfCancellation(Some(root))
+        val nested = PdfCancellation(Some(second))
+        first.cancel()
+        assertFalse(root.isCancelled || second.isCancelled || nested.isCancelled)
+        root.cancel()
+        assertTrue(nested.isCancelled && second.isCancelled)
+    }
+}

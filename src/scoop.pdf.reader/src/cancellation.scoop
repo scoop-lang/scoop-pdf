@@ -1,9 +1,16 @@
 package scoop.pdf.reader
 
-/** A one-shot, thread-safe cancellation request. It never closes the document. */
-public class PdfCancellation public constructor() {
+/** A one-shot, thread-safe cancellation request. Cancelling a parent stops its children.
+ * Cancelling a child neither cancels its parent nor closes the document. */
+public class PdfCancellation public constructor(private val parent: PdfCancellation? = None) {
     private val requested = AtomicBoolean(false)
-    public val isCancelled: Boolean get() = requested.load(MemoryOrder.Acquire)
+    public val isCancelled: Boolean
+        get() {
+            var current = this
+            while (!current.requested.load(MemoryOrder.Acquire))
+                current = current.parent ?: return false
+            return true
+        }
     public fun cancel() {
         requested.store(true, MemoryOrder.Release)
     }

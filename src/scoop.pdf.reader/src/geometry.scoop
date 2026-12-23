@@ -130,25 +130,28 @@ internal fun boxDiagnostics(info: PdfPageInfo): Array<PdfPageDiagnostic> {
     return issues.toArray()
 }
 
-private fun pixels(length: Double, scale: Double): Int {
-    val n = ceil(length * scale)
-    // A float matrix must still be able to address consecutive pixels.
-    checkLimits(n.isFinite() && n >= 1.0 && n <= 16777216.0, "PDF page exceeds raster precision")
-    return n.toInt()
+/** Probe the full raster extent before scheduling tiles. A backend using float
+ * matrices cannot address consecutive pixels beyond 2^24, even on a small tile.
+ * Invalid sizes or scales are caller errors. An unrepresentable extent returns None. */
+public fun PdfPageSize.rasterBounds(scale: Double, turn: PdfTurn = PdfTurn.R0): PdfPixelRect? {
+    validate()
+    if (!scale.isFinite() || !scale.toFloat().isFinite() || scale.toFloat() <= 0.0f)
+        invalid("invalid PDF raster scale")
+    val w = ceil(width * scale)
+    val h = ceil(height * scale)
+    if (w < 1.0 || h < 1.0 || w > 16777216.0 || h > 16777216.0) return None
+    return Some(
+        if (turn == PdfTurn.R90 || turn == PdfTurn.R270)
+            PdfPixelRect(0, 0, h.toInt(), w.toInt())
+        else
+            PdfPixelRect(0, 0, w.toInt(), h.toInt())
+    )
 }
 
 /** Full integer pixel extent, independent of the optional tile region. */
 public fun PdfPageInfo.pixelBounds(request: PdfRenderRequest): PdfPixelRect {
-    size.validate()
-    val scale = request.pixelsPerUnit
-    if (!scale.isFinite() || !scale.toFloat().isFinite() || scale.toFloat() <= 0.0f)
-        invalid("invalid PDF raster scale")
-    val w = pixels(size.width, scale)
-    val h = pixels(size.height, scale)
-    return if (request.turn == PdfTurn.R90 || request.turn == PdfTurn.R270)
-        PdfPixelRect(0, 0, h, w)
-    else
-        PdfPixelRect(0, 0, w, h)
+    return size.rasterBounds(request.pixelsPerUnit, request.turn) ?:
+        throw PdfException(PdfError.LimitExceeded, "PDF page exceeds raster precision")
 }
 
 /** One placement for page-to-viewport and page-to-pixel conversion.

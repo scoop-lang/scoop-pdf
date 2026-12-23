@@ -36,7 +36,7 @@ openPdf(bytes).use { doc ->
 }
 ```
 
-`PdfDocument` 拥有输入副本，在创建线程使用并关闭。PDFium 调用跨文档串行化。`PdfRaster`、`PdfPageInfo` 和 `PdfTextPage` 脱离文档仍然有效。出错时使用 `PdfException.kind` 区分口令、文档损坏、权限、限额、后端加载等情况。
+`PdfDocument` 持有输入副本或只读文件句柄，在创建线程使用并关闭。PDFium 调用跨文档串行化。`PdfRaster`、`PdfPageInfo` 和 `PdfTextPage` 脱离文档仍然有效。出错时使用 `PdfException.kind` 区分口令、文档损坏、权限、限额、后端加载等情况。
 
 - 页号从 0 开始，PDF 用户坐标通过 `page.pagePoint(x,y)` 转为含固有旋转和裁剪的左上原点坐标。`page.userPoint(p)` 执行逆变换。额外旋转使用 `PdfRenderRequest.turn`，`region` 为旋转后整页像素坐标中的半开矩形。
 - `textPage.position(offset)` 接受页内 UTF-8 扩展字素边界。`hitTest`、`rangeAt`、`quads`、`caret` 和 `slice` 只读快照。按 PDFium 的原生记录顺序保留文字，将 CRLF 和 CR 归一为 LF。无法可靠映射的项标记为 `Partial`。扫描页没有文字层时返回 `Empty`。
@@ -49,15 +49,17 @@ openPdf(bytes).use { doc ->
 
 `openPdfFile(path, options)` 按需随机读取 `scoop.platform.fs.Path`，文件须在关闭前保持不变。`openPdf(bytes, options)` 复制输入。两个入口都先检查 `PdfReadLimits`，后续从同一文档读取页描述时复用缓存。
 
+`page.size.rasterBounds(scale, turn)` 可在分配瓦片前探测整页尺寸。每边最多 2²⁴ 个像素，超过时返回 None，调用方可降低像素比例。`page.pixelBounds(request)` 与实际绘制在同一条件下报 `LimitExceeded`。
+
 `page.placement(scale, turn, origin)` 的 `map` 和 `inverse` 在页与视口之间转换。`doc.renderTile(index, request, outset = 2)` 的 `request.region` 对应整页旋转后的核心区域。返回的 `tile.raster.region` 含裁到页边界的外扩，按 `tile.raster.rowBytes` 取行，把 `tile.source` 回贴到 `tile.core`。指定 `request.rowBytes` 时应覆盖外扩后的像素宽度，每行按四字节对齐，行尾填充不参与绘制。内存上限按整个缓冲区计算。
 
-每次操作可独立传入 `cancellation = Some(token)`。打开、绘制、复制和检索使用对应选项，`doc.textPage(index, Some(token))` 接受直接参数。跨线程调用 `token.cancel()` 后新操作或下一个检查点抛 `PdfCancelledException`。标志一次有效。取消不会关闭文档，也无法抢占已进入的 PDFium 调用。
+每次操作可独立传入 `cancellation = Some(token)`。打开、绘制、复制和检索使用对应选项，`doc.textPage(index, Some(token))` 接受直接参数。跨线程调用 `token.cancel()` 后新操作或下一个检查点抛 `PdfCancelledException`。标志一次有效。`PdfCancellation(Some(parent))` 把本次取消关联到一组操作，父标志会停止所有子操作，单独取消某个子操作不会影响其余操作。取消不会关闭文档，也无法抢占已进入的 PDFium 调用。
 
 ## 来源、移动和检索
 
 `pdfRangeBetween(a,b)` 校验文档身份并把两端按来源排序。`text.sourceRecords(range)` 可以找回合并后的 CRLF 和代理对的所有原生记录。`text.rangeForCharacter(nativeIndex)` 给出该记录所在的完整字素。`text.diagnostics` 是映射有误的记录及其原始字节区间。`lines` 按硬换行以及可靠分隔的平行基线分段，`hardBreak` 表示文本中实际存在换行，`direction` 记录行首可辨方向。
 
-`text.move(p, movement, preferredX)` 支持字素、词段、行首尾、页首尾和页内方向移动。物理左右查找同行最近的对应插入边，上下查找相邻行并保留页坐标中的横向位置。缺少对应位置时返回 None。复杂竖排和斜行可改用逻辑移动。共享连字内部支持逻辑停靠。当双向文字或软换行的两侧边不重合时，`text.carets(p)` 按亲和性返回主边、次边。
+`text.lineIndex(p)` 根据偏移和亲和性定位行号，允许逻辑位置没有几何插入边。`text.move(p, movement, preferredX)` 支持字素、词段、行首尾、页首尾和页内方向移动。物理左右查找同行最近的对应插入边，上下查找相邻行并保留页坐标中的横向位置。缺少对应位置时返回 None。复杂竖排和斜行可改用逻辑移动。共享连字内部支持逻辑停靠。当双向文字或软换行的两侧边不重合时，`text.carets(p)` 按亲和性返回主边、次边。
 
 `text.search(query, options)` 在快照内查找，`doc.search(query, options)` 按页号顺序独立查找各页，每次至多保留一页的文字快照。默认精确区分大小写，`match.start` 与 `match.end` 是页内原始 UTF-8 标量边界。`match.range` 向外扩到完整字素，`match.quads` 可直接绘制高亮。可选项如下。
 

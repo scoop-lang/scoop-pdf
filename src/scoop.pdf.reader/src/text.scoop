@@ -104,7 +104,9 @@ public class PdfTextPage internal constructor(
         return PdfRange(this.position(start), this.position(end, PdfAffinity.Upstream))
     }
 
-    internal fun lineIndex(p: PdfPosition): Long? {
+    /** Resolve soft wraps by affinity, even when the position has no drawable caret. */
+    public fun lineIndex(p: PdfPosition): Long? {
+        validate(p)
         if (lines.size == 0L) return None
         var low = 0L
         var high = lines.size - 1L
