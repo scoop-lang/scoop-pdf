@@ -26,7 +26,9 @@ public struct PdfReadLimits(
 
 public struct PdfOpenOptions(
     val password: String? = None,
-    val limits: PdfReadLimits = PdfReadLimits()
+    val limits: PdfReadLimits = PdfReadLimits(),
+    /** An optional host policy. It may restrict, never expand, the file's permissions. */
+    val permissions: PdfPermissions? = None
 )
 
 public struct PdfCopyOptions(val pageSeparator: String = "\n")

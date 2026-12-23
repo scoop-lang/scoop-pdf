@@ -33,10 +33,14 @@ private fun openFailure(code: Int): PdfException {
         case 5 -> PdfError.Unsupported
         else -> PdfError.BackendFailure
     }
-    val message = if (code == -1)
-        "PDFium unavailable. Install the matching library beside the executable or set SCOOP_PDFIUM_LIBRARY to its absolute file path"
-    else
-        "open PDF"
+    val message = when (code) {
+        case - 1 ->
+            "PDFium unavailable. Install the matching library beside the executable or set SCOOP_PDFIUM_LIBRARY to its absolute file path"
+        case - 2 -> "allocate private PDF input"
+        case - 3 -> "SCOOP_PDFIUM_LIBRARY must name an absolute library path"
+        case - 4 -> "incompatible PDFium library. Install the release from scripts/pdfium.lock.json"
+        else -> "open PDF"
+    }
     return PdfException(kind, message, None, Some(code.toLong()))
 }
 
@@ -68,11 +72,17 @@ public fun openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions(
             if (pages < 0L) throw PdfException(PdfError.InvalidDocument, "invalid PDF page count")
             checkLimits(pages <= limits.maxPages, "too many PDF pages")
             val flags = permissionsOf(pointer)
-            val extract = (flags and 16L) != 0L
+            val policy = options.permissions ?: PdfPermissions(true, true, true, true)
+            val extract = (flags and 16L) != 0L && policy.extractText
             return PdfDocument(
                 pointer,
                 pages,
-                PdfPermissions(extract, extract, (flags and 512L) != 0L, (flags and 4L) != 0L),
+                PdfPermissions(
+                    extract,
+                    extract && policy.copy,
+                    (flags and 512L) != 0L && policy.accessibility,
+                    (flags and 4L) != 0L && policy.print
+                ),
                 limits
             )
         } catch (error: Throwable) {
@@ -92,7 +102,11 @@ public class PdfDocument internal constructor(
     public val id = PdfDocumentId()
     private val owner = currentThreadId()
     private var closed = false
-    public val isClosed: Boolean get() = closed
+    public val isClosed: Boolean
+        get() {
+            checkOwner()
+            return closed
+        }
 
     private fun checkOwner() {
         if (owner != currentThreadId())

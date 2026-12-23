@@ -4,6 +4,8 @@ import scoop.pdf.*
 import scoop.test.*
 import scoop.math.abs
 
+private val identity = NativeMatrix(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f)
+
 private fun page(turn: PdfTurn): PdfPageInfo {
     val box = PdfBox(10.0, 20.0, 290.0, 170.0)
     val swapped = turn == PdfTurn.R90 || turn == PdfTurn.R270
@@ -48,7 +50,7 @@ private class ProjectionTests {
         val info = page(PdfTurn.R0)
         val text = projectText(info, values.size, 13L) { i ->
             val x = 10.0 + i.toDouble() * 5.0
-            NativeCharacter(PdfBox(x, 25.0, x + 4.0, 30.0), 0.0, values[i], 4)
+            NativeCharacter(PdfBox(x, 25.0, x + 4.0, 30.0), identity, values[i], 4)
         }
         assertEquals("A中e\u0301\nB😀", text.text)
         assertEquals(13L, text.index.utf8Length)
@@ -71,7 +73,7 @@ private class ProjectionTests {
         assertFailsWith<IllegalArgumentException> { text.position(10L) }
         assertFailsWith<PdfException> {
             projectText(info, values.size, 12L) { i ->
-                NativeCharacter(info.effectiveBox, 0.0, values[i], 0)
+                NativeCharacter(info.effectiveBox, identity, values[i], 0)
             }
         }
     }
@@ -83,10 +85,42 @@ private class ProjectionTests {
         assertTrue(empty.hitTest(PdfPoint(1.0, 1.0), PdfHitMode.Nearest) == None)
         assertTrue(empty.rangeAt(empty.position(0L), PdfTextUnit.Line) == None)
         val partial = projectText(info, 1L, 20L) { _ ->
-            NativeCharacter(info.effectiveBox, 0.0, 0, 2)
+            NativeCharacter(info.effectiveBox, identity, 0, 2)
         }
         assertEquals(PdfTextStatus.Partial, partial.status)
         assertEquals("\ufffd", partial.text)
         assertTrue(partial.characters[0L].mappingError)
+    }
+}
+
+@Test
+private class DenseTextTests {
+    @Test
+    fun indexedGeometry() {
+        val info = page(PdfTurn.R0)
+        val count = 181L * 200L
+        val text = projectText(info, count, count) { i ->
+            val x = 10.0 + (i % 181L).toDouble()
+            val y = 170.0 - (i / 181L).toDouble() * 0.7
+            val terminator = i % 181L == 180L
+            NativeCharacter(
+                PdfBox(x, y - 0.5, x + 0.8, y),
+                identity,
+                if (terminator) 10 else 65,
+                if (terminator) 0 else 4
+            )
+        }
+        assertEquals(36000L, text.fragments.size)
+        for (i in 0L..<count) {
+            if (i % 181L == 180L) continue
+            val point = PdfPoint((i % 181L).toDouble() + 0.2, (i / 181L).toDouble() * 0.7 + 0.2)
+            val at = text.hitTest(point)!!
+            assertEquals(i, at.byteOffset)
+            assertTrue(text.caret(at) != None)
+            assertEquals(1L, text.quads(PdfRange(at, text.position(i + 1L))).size)
+            assertEquals(i - i % 181L, text.rangeAt(at, PdfTextUnit.Line)!!.start.byteOffset)
+        }
+        assertTrue(text.hitTest(PdfPoint(180.0, 60.0)) == None)
+        assertTrue(text.hitTest(PdfPoint(180.0, 60.0), PdfHitMode.Nearest) != None)
     }
 }

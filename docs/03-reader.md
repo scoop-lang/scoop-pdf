@@ -2,6 +2,12 @@
 
 [← 页面与坐标](02-pages.md) · [总览](../README.md) · [文字与选择 →](04-text.md)
 
+## 0.1.0 运行方式
+
+[下载脚本](../scripts/prepare_pdfium.py)按[锁定摘要](../scripts/pdfium.lock.json)从 `scoop-ui-support v0.2.0` 获取独立的 PDFium 162.0.8230.0。使用支持的 64 位桌面目标，库位于可执行文件旁，或在首次打开前以 `SCOOP_PDFIUM_LIBRARY` 指定绝对路径。Windows 使用盘符绝对路径，Linux 同目录查找依赖 `/proc/self/exe`，macOS 读取可执行文件路径。动态加载失败不会自动搜索当前工作目录。
+
+首次加载时完整解析用到的符号，再初始化全进程唯一的后端。一个文档独占一份不会移动的输入。每次页查询、文字提取、渲染结束就关闭短期子句柄。复制文字记录后再离开原生锁，用 Scoop 构造快照。重复关闭在原线程有效，跨线程访问、关闭均抛出异常。关闭最后一个文档不会卸载后端，进程退出时再做全局清理。
+
 ## 入口
 
 `scoop.pdf.reader` 提供同步、可在无窗口进程运行的 API。下方 Scoop 片段与 [0.1.0 接口](../src/scoop.pdf.reader/README.md)对应，`bytes` 来自调用方。页号从 0 开始，每次调用都检查范围。文档关闭后，已复制的 `PdfRaster` 和 `PdfTextPage` 仍可读取。
@@ -40,10 +46,10 @@ openPdf(bytes).use { doc ->
 
 ## 输入、权限与限额
 
-`PdfOpenOptions` 首版包含 `password: String? = None` 和 `limits: PdfReadLimits`。密码只用于正常打开，按锁定版 API 约定转换，拒绝嵌入 NUL。不得保存到日志、缓存键、错误消息或最近文档记录中。后端不能区分原因时统一报告 `PasswordRequiredOrInvalid`，用户提供另一个密码后重新打开。
+`PdfOpenOptions` 首版包含 `password: String? = None`、`limits: PdfReadLimits` 以及 `permissions: PdfPermissions? = None`。密码只用于正常打开，按锁定版 API 约定转换，拒绝嵌入 NUL。不得保存到日志、缓存键、错误消息或最近文档记录中。后端不能区分原因时统一报告 `PasswordRequiredOrInvalid`，用户提供另一个密码后重新打开。
 
 - 首版只接收完整字节。将来扩展随机读取时按 `length + readAt(offset, size)` 设计，优先原生文件句柄。由调用入口明确关闭责任，拒绝短读和越界。网络请求不能从 PDFium 同步回调中发起。
-- `PdfPermissions` 分开描述 `extractText`、`copy`、`accessibility` 和 `print`。记录后端对当前打开身份报告的能力和宿主策略，只能收紧。区分 [FPDF_GetDocPermissions 与 FPDF_GetDocUserPermissions](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdfview.h) 的语义。权限不明时不启用对应操作，不从位图或其他后端补读。
+- `PdfPermissions` 分开描述 `extractText`、`copy`、`accessibility` 和 `print`。首版使用当前打开身份的文件权限，并与宿主策略取交集。复制要求同时允许提取。没有独立打印入口或仅无障碍文字读取通道。区分 [FPDF_GetDocPermissions 与 FPDF_GetDocUserPermissions](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdfview.h) 的语义。权限不明时不启用对应操作，不从位图或其他后端补读。
 - `textPage` 返回原文，只在允许提取时开放。`copy` 要求同时允许 `extractText` 和 `copy`。`textPage` 已交付可读取的字符串，宿主若要求禁止复制时连应用代码也拿不到正文，须同时禁止提取。首版 UI 在不允许提取时只显示页面，不通过搜索、调试或语义节点泄露正文。仅允许辅助访问的专用通道需要单独设计、测试后启用。已交给调用方的明文字节不能通过关闭对象收回。
 - `PdfReadLimits` 包括 `maxInputBytes / maxPages / maxBitmapBytes / maxPixels / maxCharsPerPage / maxTextBytesPerPage / maxCopyBytes`。首版桌面测试配置依次取 128 MiB、10 万页、64 MiB、1600 万像素、100 万个原生字符记录、16 MiB、8 MiB。均为待测上限，覆盖测试要调小到可重复触发。平台可更保守，报告实际生效值。宿主缓存预算单独计算。
 
@@ -72,6 +78,8 @@ openPdf(bytes).use { doc ->
 5. 单次原生调用可能长期占用线程，取消只能保证停止后续工作并丢弃迟到结果。输入限额也不等价于对原生库内部内存的硬限制。需硬超时或隔离不可信文件的桌面宿主应将同步阅读端放在独立进程中，进程终止后再释放关联资源。
 
 ## 错误边界
+
+`PdfException.backendCode` 的负值由 reader 桥定义。-1 表示库无法加载，-2 表示无法分配输入，-3 表示配置了相对路径，-4 表示缺少必需符号。其余打开错误在 PDFium 失败后立即读取。载入失败时可更正配置重试，成功后不允许在同一进程热替换。
 
 非法页号、区域、非有限比例和非边界文字位置抛 `IllegalArgumentException`。错线程、已关闭、回调越界和重入抛 `IllegalStateException`。有效但没有几何的查询返回 None 或空数组。
 

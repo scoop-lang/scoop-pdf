@@ -2,6 +2,12 @@
 
 [← 架构](01-architecture.md) · [总览](../README.md) · [阅读与渲染 →](03-reader.md)
 
+## 0.1.0 实现范围
+
+[页变换实现](../src/scoop.pdf.reader/src/geometry.scoop)覆盖固有旋转、非零裁剪框、用户附加旋转和单块像素区域。全页像素宽高各自最多 16,777,216，即使只请求一小块也先检查全页坐标能否由单精度变换区分。缓冲区按请求块计量。超限由上层选择较低采样档重试，reader 不会自行降低质量。视图滚动和外扩采样由宿主控制。
+
+[原生回归用例](../src/scoop.pdf.reader/tests/geometry.scoop)在内存中构造带非零 CropBox 的 PDF，同时组合四种固有旋转与四种用户旋转，逐一回读红色标记。轮廓按各自文件的提取结果测试。不同文件方位可能改变 PDFium 的原生提取顺序。
+
 ## 公共值与页身份
 
 签名采用 Scoop 类型记法。`T?` 表示 `Option<T>`，缺省为 `None`，值存在时用 `Some(value)`。页索引从 0 开始，使用 `Long`，显示页码和页标签另行处理。所有坐标为有限 `Double`，像素框为整数半开区间。输入验证发生在任何原生窄化和分配之前。
@@ -9,7 +15,7 @@
 | 值 | 定义 |
 | --- | --- |
 | `PdfPageSize(width: Double, height: Double)` | 两个正值。生成页按 pt 计，72 pt 为一英寸。读取页按后端实际显示单位计，普通页采用相同的点尺度。 |
-| `PdfMetadata` | `title / author / subject / keywords / creator` 均为 `String?`。缺失与空串分开。只承诺这些描述字段，不承诺原样移植 XMP。 |
+| `PdfMetadata` | `title / author / subject / keywords / creator` 均为 `String?`。值类型保留缺失和空串的区别，PDFium 读入时两者均为 None。只承诺这些描述字段，不承诺原样移植 XMP。 |
 | `PdfDocumentId` | reader 每次打开分配的不透明身份。关闭后再打开相同字节也不相等。文件名、内存地址和缓存摘要都不能用作公开身份。 |
 | `PdfPageInfo` | `documentId, index, mediaBox?, cropBox?, effectiveBox, intrinsicRotation, size`。原始框用 PDF 坐标，size 已反映有效框及固有旋转。通过 `pagePoint(x,y)` 与 `userPoint(point)` 互换坐标，`pixelBounds(request)` 求整页像素框。 |
 | `PdfBox(left, bottom, right, top)` | PDF 默认用户空间中的规范化框。缺失原始框返回 None。有效框取后端实际采用的结果。 |

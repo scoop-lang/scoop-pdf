@@ -1,0 +1,172 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.math.abs
+import scoop.math.min
+import scoop.platform.concurrent.Thread
+import scoop.test.*
+
+private fun stream(value: String): String = f"<< /Length ${value.byteLength} >>\nstream\n${
+    value
+}\nendstream"
+
+// Use a well-formed, tiny PDF to exercise the actual extraction and transform code.
+// The optional ToUnicode table maps the visual ABC sequence to Hebrew logical order.
+private fun fixture(matrix: String = "1 0 0 1", rotation: Int = 0, rtl: Boolean = false): Array<
+    Byte
+> {
+    val content = f"1 0 0 rg 45 45 30 30 re f 0 0 0 rg BT /F1 24 Tf ${
+        matrix
+    } 150 140 Tm (ABC) Tj ET"
+    val suffix = if (rtl) " /ToUnicode 6 0 R" else ""
+    val objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /CropBox [10 20 290 285] /Rotate ${
+            rotation
+        } /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>",
+        stream(content),
+        f"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica${suffix} >>",
+        stream(
+            "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange <00> <ff> endcodespacerange\n3 beginbfchar\n<41> <05D2>\n<42> <05D1>\n<43> <05D0>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
+        ),
+        "<< /Title <FEFF4E2DD83DDE00> >>"
+    ]
+    var file = "%PDF-1.4\n"
+    var xref = "xref\n0 8\n0000000000 65535 f \n"
+    for (i in 0L..<objects.size) {
+        var offset = f"${file.byteLength}"
+        while (offset.byteLength < 10L)
+            offset = "0" + offset
+        xref = xref + offset + " 00000 n \n"
+        file = file + f"${i + 1L} 0 obj\n${objects[i]}\nendobj\n"
+    }
+    return (
+        file +
+            xref +
+            f"trailer\n<< /Size 8 /Root 1 0 R /Info 7 0 R >>\nstartxref\n${
+                file.byteLength
+            }\n%%EOF\n"
+    )
+        .toByteArray()
+}
+
+private fun interior(q: PdfQuad, t: Double): PdfPoint = PdfPoint(
+    q.p0.x + t * (q.p1.x - q.p0.x) + 0.5 * (q.p3.x - q.p0.x),
+    q.p0.y + t * (q.p1.y - q.p0.y) + 0.5 * (q.p3.y - q.p0.y)
+)
+
+@Test
+private class GeometryTests {
+    @Test
+    fun intrinsicRotations() {
+        val turns = [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]
+        for (i in 0L..<4L) {
+            openPdf(fixture(rotation = i.toInt() * 90))
+                .use { doc ->
+                    assertEquals("中😀", doc.metadata().title!!)
+                    val info = doc.pageInfo(0L)
+                    assertEquals(turns[i], info.intrinsicRotation)
+                    assertEquals(PdfBox(10.0, 20.0, 290.0, 285.0), info.effectiveBox)
+                    val p = info.pagePoint(60.0, 60.0)
+                    val first = doc.textPage(0L).fragments[0L]
+                    for (j in 0L..<4L) {
+                        val rotated = when (turns[j]) {
+                            case R0 -> p
+                            case R90 -> PdfPoint(info.size.height - p.y, p.x)
+                            case R180 -> PdfPoint(info.size.width - p.x, info.size.height - p.y)
+                            case R270 -> PdfPoint(p.y, info.size.width - p.x)
+                        }
+                        val pixel = PdfPixelRect(rotated.x.toInt(), rotated.y.toInt(), 1, 1)
+                        val rendered = doc.render(0L, PdfRenderRequest(1.0, turns[j], Some(pixel)))
+                        assertEquals(255.toByte(), rendered.pixels[2L])
+                        assertEquals(0.toByte(), rendered.pixels[0L])
+                    }
+                    val text = doc.textPage(0L)
+                    assertEquals(first.start, text.hitTest(interior(first.quad, 0.2))!!.byteOffset)
+                }
+        }
+    }
+    @Test
+    fun obliqueAndVertical() {
+        for (matrix in ["0 1 -1 0", "0 -1 1 0", "0.7071 0.7071 -0.7071 0.7071", "1 0.3 0 1"]) {
+            openPdf(fixture(matrix))
+                .use { doc ->
+                    val text = doc.textPage(0L)
+                    val first = text.fragments[0L]
+                    assertFalse(first.rtl)
+                    val q = first.quad
+                    assertTrue(abs(q.p1.y - q.p0.y) > 1.0)
+                    assertEquals(first.start, text.hitTest(interior(q, 0.1))!!.byteOffset)
+                    assertEquals(first.end, text.hitTest(interior(q, 0.9))!!.byteOffset)
+                    if (matrix == "0.7071 0.7071 -0.7071 0.7071") {
+                        val corner = PdfPoint(min(q.p0.x, q.p3.x) + 0.1, min(q.p0.y, q.p1.y) + 0.1)
+                        assertTrue(text.hitTest(corner) == None)
+                    }
+                    Unit
+                }
+        }
+    }
+    @Test
+    fun rightToLeft() {
+        openPdf(fixture(rtl = true))
+            .use { doc ->
+                val text = doc.textPage(0L)
+                assertEquals("אבג", text.text)
+                val first = text.fragments[0L]
+                assertTrue(first.rtl)
+                assertEquals(0L, text.hitTest(interior(first.quad, 0.9))!!.byteOffset)
+                assertEquals(2L, text.hitTest(interior(first.quad, 0.1))!!.byteOffset)
+                assertEquals(first.quad.p1, text.caret(text.position(0L))!!.start)
+            }
+    }
+    @Test
+    fun restricted() {
+        val file = fixture()
+        val view = PdfOpenOptions(permissions = Some(PdfPermissions(false, true, false, false)))
+        openPdf(file, view)
+            .use { doc ->
+                assertFalse(doc.permissions.copy)
+                assertFalse(doc.permissions.extractText)
+                val error = assertFailsWith<PdfException> { doc.textPage(0L) }
+                assertEquals(PdfError.PermissionDenied, error.kind)
+                assertEquals(280, doc.render(0L, PdfRenderRequest(1.0)).width)
+            }
+        val restricted = PdfOpenOptions(
+            permissions = Some(PdfPermissions(true, false, false, true))
+        )
+        openPdf(file, restricted)
+            .use { doc ->
+                assertTrue(doc.permissions.extractText)
+                assertFalse(doc.permissions.copy)
+                val t = doc.textPage(0L)
+                assertFailsWith<PdfException> { doc.copy(PdfRange(t.position(0L), t.position(1L))) }
+            }
+    }
+    @Test
+    fun ownerAndParallelDocuments() {
+        val file = fixture()
+        openPdf(file)
+            .use { doc ->
+                val workers = Array<Thread>(3L) { _ ->
+                    Thread
+                        .start {
+                            assertFailsWith<IllegalStateException> { doc.textPage(0L) }
+                            assertFailsWith<IllegalStateException> { doc.close() }
+                            for (_ in 0L..<5L) {
+                                openPdf(file)
+                                    .use { d ->
+                                        assertEquals("ABC", d.textPage(0L).text)
+                                        assertEquals(280, d.render(0L, PdfRenderRequest(1.0)).width)
+                                    }
+                            }
+                        }
+                }
+                for (worker in workers) {
+                    worker.join()
+                    worker.dispose()
+                }
+                assertFalse(doc.isClosed)
+            }
+    }
+}

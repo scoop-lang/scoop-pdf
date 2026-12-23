@@ -20,15 +20,18 @@ private fun preferred(p: PdfPosition): Position = Position(
     p.byteOffset, if (p.affinity == PdfAffinity.Upstream) Affinity.Upstream else Affinity.Downstream
 )
 
-// Bound short runs rather than a dense page grid. Every fragment is stored once, including
-// page-sized or malformed boxes. Strict and nearest queries use the same conservative bounds.
-private struct Span(
+// An immutable bounding hierarchy follows source order. It stores a pair of bounds
+// for every split, not an entry for each pixel or query. Leaves contain at most 24
+// contours. A nearest query descends the closer child first, breaking ties by source.
+private class Span(
     val first: Long,
     val end: Long,
     val left: Double,
     val top: Double,
     val right: Double,
-    val bottom: Double
+    val bottom: Double,
+    val a: Span? = None,
+    val b: Span? = None
 ) {
     fun distance(p: PdfPoint): Double {
         val dx = max(0.0, max(left - p.x, p.x - right))
@@ -37,23 +40,106 @@ private struct Span(
     }
 }
 
-private fun bounds(parts: Array<PdfTextFragment>): Array<Span> = Array<Span>(
-    (parts.size + 31L) / 32L
-) { block ->
-    val first = block * 32L
-    val end = min(first + 32L, parts.size)
+private fun bounds(parts: Array<PdfTextFragment>, first: Long, end: Long): Span {
+    if (end - first > 24L) {
+        val mid = first + (end - first) / 2L
+        val a = bounds(parts, first, mid)
+        val b = bounds(parts, mid, end)
+        return Span(
+            first, end, min(a.left, b.left), min(a.top, b.top),
+            max(a.right, b.right), max(a.bottom, b.bottom), Some(a), Some(b)
+        )
+    }
     var left = Double.MAX_VALUE
     var top = Double.MAX_VALUE
     var right = -Double.MAX_VALUE
     var bottom = -Double.MAX_VALUE
     for (i in first..<end) {
         val q = parts[i].quad
-        left = min(left, min(q.p0.x, q.p2.x))
-        top = min(top, min(q.p0.y, q.p2.y))
-        right = max(right, max(q.p0.x, q.p2.x))
-        bottom = max(bottom, max(q.p0.y, q.p2.y))
+        left = min(left, min(min(q.p0.x, q.p2.x), min(q.p1.x, q.p3.x)))
+        top = min(top, min(min(q.p0.y, q.p2.y), min(q.p1.y, q.p3.y)))
+        right = max(right, max(max(q.p0.x, q.p2.x), max(q.p1.x, q.p3.x)))
+        bottom = max(bottom, max(max(q.p0.y, q.p2.y), max(q.p1.y, q.p3.y)))
     }
-    Span(first, end, left, top, right, bottom)
+    return Span(first, end, left, top, right, bottom)
+}
+
+private fun edgeDistance(p: PdfPoint, a: PdfPoint, b: PdfPoint): Double {
+    val x = b.x - a.x
+    val y = b.y - a.y
+    val length = x * x + y * y
+    val t = if (length == 0.0)
+        0.0
+    else
+        min(1.0, max(0.0, ((p.x - a.x) * x + (p.y - a.y) * y) / length))
+    val dx = p.x - a.x - t * x
+    val dy = p.y - a.y - t * y
+    return dx * dx + dy * dy
+}
+
+private class Hit(val parts: Array<PdfTextFragment>, val point: PdfPoint, val strict: Boolean) {
+    private var best = if (strict) 0.0 else Double.MAX_VALUE
+    var index = -1L
+    var end = false
+
+    fun scan(span: Span) {
+        val lower = span.distance(point)
+        if (lower > best || (lower == best && index >= 0L && span.first >= index)) return
+        when (span.a) {
+            case Some(val first) -> {
+                val second = span.b!!
+                if (first.distance(point) <= second.distance(point)) {
+                    scan(first)
+                    scan(second)
+                } else {
+                    scan(second)
+                    scan(first)
+                }
+            }
+
+            case None -> {
+                for (i in span.first..<span.end) {
+                    test(i)
+                    if (best == 0.0 && index >= 0L && i >= index) break
+                }
+            }
+        }
+    }
+    // Resolve the hit in the local inline / cross axes, including shear.
+    private fun test(i: Long) {
+        val q = parts[i].quad
+        val x = q.p1.x - q.p0.x
+        val y = q.p1.y - q.p0.y
+        val u = q.p3.x - q.p0.x
+        val v = q.p3.y - q.p0.y
+        val det = x * v - y * u
+        if (det == 0.0 || !det.isFinite()) return
+        val dx = point.x - q.p0.x
+        val dy = point.y - q.p0.y
+        val inlineValue = (dx * v - dy * u) / det
+        val cross = (dy * x - dx * y) / det
+        val inside = inlineValue >=
+            -0.0000001 &&
+            inlineValue <=
+            1.0000001 &&
+            cross >=
+            -0.0000001 &&
+            cross <=
+            1.0000001
+        if (!inside && strict) return
+        val d = if (inside)
+            0.0
+        else
+            min(
+                min(edgeDistance(point, q.p0, q.p1), edgeDistance(point, q.p1, q.p2)),
+                min(edgeDistance(point, q.p2, q.p3), edgeDistance(point, q.p3, q.p0))
+            )
+        if (d < best || (d == best && (index < 0L || i < index))) {
+            index = i
+            best = d
+            end = (inlineValue >= 0.5) != parts[i].rtl
+        }
+    }
 }
 
 /** Detached page projection. UTF-8 offsets, source records, quads and line membership are immutable. */
@@ -67,7 +153,7 @@ public class PdfTextPage internal constructor(
     public val fragments: Array<PdfTextFragment>
 ) {
     public val text: String get() = index.text
-    private val spans = bounds(fragments)
+    private val spans = bounds(fragments, 0L, fragments.size)
     private fun firstEnd(offset: Long): Long {
         var low = 0L
         var high = fragments.size
@@ -131,14 +217,18 @@ public class PdfTextPage internal constructor(
     }
 
     private fun lineAt(p: PdfPosition): ByteRange? {
-        val n = p.byteOffset
-        for (line in lines) {
-            if (n < line.end || (n == line.end && p.affinity == PdfAffinity.Upstream))
-                return Some(ByteRange(line.start, line.end))
-        }
         if (lines.size == 0L) return None
-        val last = lines[lines.size - 1L]
-        return Some(ByteRange(last.start, last.end))
+        var low = 0L
+        var high = lines.size - 1L
+        while (low < high) {
+            val mid = low + (high - low) / 2L
+            val end = lines[mid].end
+            if (p.byteOffset > end || (p.byteOffset == end && p.affinity == PdfAffinity.Downstream))
+                low = mid + 1L
+            else
+                high = mid
+        }
+        return Some(ByteRange(lines[low].start, lines[low].end))
     }
 
     /** Highlight visible source contours only once for a shared glyph such as ffi. */
@@ -175,33 +265,12 @@ public class PdfTextPage internal constructor(
     /** Strict hits require actual geometry. Nearest is for an already captured drag. */
     public fun hitTest(point: PdfPoint, mode: PdfHitMode = PdfHitMode.Strict): PdfPosition? {
         if (!point.x.isFinite() || !point.y.isFinite()) invalid("invalid PDF hit coordinates")
-        var winner: PdfTextFragment? = None
-        var best = Double.MAX_VALUE
-        for (span in spans) {
-            val minDistance = span.distance(point)
-            if (minDistance >= best || (mode == PdfHitMode.Strict && minDistance > 0.0)) continue
-            for (i in span.first..<span.end) {
-                val piece = fragments[i]
-                val q = piece.quad
-                val dx = max(0.0, max(min(q.p0.x, q.p2.x) - point.x, point.x - max(q.p0.x, q.p2.x)))
-                val dy = max(0.0, max(min(q.p0.y, q.p2.y) - point.y, point.y - max(q.p0.y, q.p2.y)))
-                if (mode == PdfHitMode.Strict && (dx > 0.0 || dy > 0.0)) continue
-                val distance = dx * dx + dy * dy
-                if (distance < best) {
-                    winner = Some(piece)
-                    best = distance
-                    if (distance == 0.0) break
-                }
-            }
-            if (best == 0.0) break
-        }
-        val part = winner ?: return None
-        val q = part.quad
-        val x = q.p1.x - q.p0.x
-        val y = q.p1.y - q.p0.y
-        val end = ((point.x - q.p0.x) * x + (point.y - q.p0.y) * y >= (x * x + y * y) * 0.5) !=
-            part.rtl
-        return if (end)
+        if (fragments.size == 0L) return None
+        val hit = Hit(fragments, point, mode == PdfHitMode.Strict)
+        hit.scan(spans)
+        if (hit.index < 0L) return None
+        val part = fragments[hit.index]
+        return if (hit.end)
             Some(position(part.end, PdfAffinity.Upstream))
         else
             Some(position(part.start))

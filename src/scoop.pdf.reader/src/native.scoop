@@ -14,7 +14,7 @@ internal struct NativePage(
 @CLayout
 internal struct NativeCharacter(
     val bounds: PdfBox,
-    val angle: Double,
+    val basis: NativeMatrix,
     val code: Int,
     val flags: Int
 )

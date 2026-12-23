@@ -31,13 +31,16 @@ static_assert(sizeof(void*) == 8, "Reader supports 64-bit desktop targets");
 
 #if defined(_WIN32)
 using Library = HMODULE;
-Library openLibrary() {
+Library openLibrary(int32_t& reason) {
     wchar_t buffer[32768];
     const auto n = GetEnvironmentVariableW(L"SCOOP_PDFIUM_LIBRARY", buffer, 32768);
     std::wstring path;
     if (n) {
         if (n >= 32768 || n < 3 || buffer[1] != L':' ||
-            (buffer[2] != L'\\' && buffer[2] != L'/')) return nullptr;
+            (buffer[2] != L'\\' && buffer[2] != L'/')) {
+            reason = -3;
+            return nullptr;
+        }
         path.assign(buffer, n);
     } else {
         const auto len = GetModuleFileNameW(nullptr, buffer, 32768);
@@ -55,11 +58,14 @@ auto symbol(Library lib, const char* name) { return GetProcAddress(lib, name); }
 void unload(Library lib) { FreeLibrary(lib); }
 #else
 using Library = void*;
-Library openLibrary() {
+Library openLibrary(int32_t& reason) {
     std::string path;
     const char* explicitPath = std::getenv("SCOOP_PDFIUM_LIBRARY");
     if (explicitPath && *explicitPath) {
-        if (*explicitPath != '/') return nullptr;
+        if (*explicitPath != '/') {
+            reason = -3;
+            return nullptr;
+        }
         path = explicitPath;
     } else {
         char buffer[16384];
@@ -112,7 +118,8 @@ void unload(Library lib) { dlclose(lib); }
     F(int, FPDFText_IsGenerated, (Handle, int)) \
     F(int, FPDFText_HasUnicodeMapError, (Handle, int)) \
     F(int, FPDFText_GetCharBox, (Handle, int, double*, double*, double*, double*)) \
-    F(float, FPDFText_GetCharAngle, (Handle, int))
+    F(int, FPDFText_GetMatrix, (Handle, int, Matrix*)) \
+    F(int, FPDFText_GetCharOrigin, (Handle, int, double*, double*))
 
 struct Backend {
     Library library = nullptr;
@@ -120,13 +127,13 @@ struct Backend {
     PDF_FUNCTIONS(DECLARE)
 #undef DECLARE
 
-    bool ensure() {
+    bool ensure(int32_t& reason) {
         if (library) return true;
-        Library candidate = openLibrary();
+        Library candidate = openLibrary(reason);
         if (!candidate) return false;
 #define RESOLVE(ret, name, args) \
         name = reinterpret_cast<decltype(name)>(symbol(candidate, #name)); \
-        if (!name) { unload(candidate); return false; }
+        if (!name) { reason = -4; unload(candidate); return false; }
         PDF_FUNCTIONS(RESOLVE)
 #undef RESOLVE
         library = candidate;

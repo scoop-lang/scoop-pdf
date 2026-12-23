@@ -25,7 +25,7 @@ struct PageInfo {
 };
 struct Character {
     Box bounds;
-    double angle;
+    Matrix basis;
     int32_t code, flags;
 };
 struct Text {
@@ -41,7 +41,7 @@ Document* scoop_pdf_open(const void* data, int64_t size, const char* password, i
     std::lock_guard<std::mutex> lock(gate);
     openError = -1;
     try {
-        if (!api.ensure()) return nullptr;
+        if (!api.ensure(openError)) return nullptr;
         openError = -2;
         auto doc = std::make_unique<Document>();
         doc->input.reset(new unsigned char[static_cast<size_t>(size)]);
@@ -144,7 +144,15 @@ Text* scoop_pdf_text(Document* doc, int32_t index, int64_t limit) {
                 auto& b = c.bounds;
                 if (api.FPDFText_GetCharBox(text, i, &b.left, &b.right, &b.bottom, &b.top))
                     c.flags |= 4;
-                c.angle = api.FPDFText_GetCharAngle(text, i);
+                if (api.FPDFText_GetMatrix(text, i, &c.basis)) {
+                    c.flags |= 8;
+                    double x, y;
+                    if (api.FPDFText_GetCharOrigin(text, i, &x, &y)) {
+                        c.basis.e = static_cast<float>(x);
+                        c.basis.f = static_cast<float>(y);
+                        c.flags |= 16;
+                    }
+                }
             }
         }
     } else if (result && n > limit) {
