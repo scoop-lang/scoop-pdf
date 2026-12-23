@@ -2,11 +2,11 @@
 
 [← 文字与选择](04-text.md) · [总览](../README.md) · [视图与运行时 →](06-viewer.md)
 
-## 先交付一个能独立使用的页画布
+## 可独立使用的页画布
 
 `scoop.pdf.writer` 创建新文件。调用者决定页序、尺寸、页边距和内容。首个后端使用已经随 `scoop.graphics 0.1.8` 发布的 SkPDF。无需打开 PDFium、创建窗口、启动应用事件循环或等待新的段落排版引擎。
 
-拟议接口如下。`layout` 是调用方拥有的 `scoop.graphics.text.TextLayout`，含三行。这里只输出前两行，每页一行。`artwork` 是同一份已录制的 `Drawing`，在回调期间保持有效。
+[0.1.0 实现与示例](../src/scoop.pdf.writer/README.md)已覆盖下列内存输出接口。`layout` 是调用方拥有的 `scoop.graphics.text.TextLayout`，含三行。这里只输出前两行，每页一行。`artwork` 是同一份已录制的 `Drawing`，在回调期间保持有效。
 
 ```scoop
 import scoop.graphics.*
@@ -27,7 +27,7 @@ val output = writePdf { document ->
 val bytes = output.bytes
 ```
 
-| 拟议接口 | 语义 |
+| 接口 | 语义 |
 | --- | --- |
 | `writePdf(options: PdfWriteOptions = PdfWriteOptions(), block: (PdfWriter) -> Unit): PdfOutput` | 创建并独占一次文档事务。回调正常返回才完成输出。首版至少一页。 |
 | `PdfWriter.page(size: PdfPageSize, draw: (PdfPageWriter) -> Unit)` | 同步打开一页，按正常返回顺序提交。不允许嵌套或并发。 |
@@ -59,7 +59,9 @@ val bytes = output.bytes
 4. 正常退出时调用 `close()` 完成尾部结构，再检查流错误、页数与最终长度。SkDocument 的 close 没有成功布尔返回值。只有无错误时才能取走字节。流长度上限不代表后端的总峰值内存有硬保证。
 5. 文档、页对象和 Canvas 都不跨线程、不可挂起。调用方拥有的布局、图片和 Drawing 仍由调用方释放。生成器不得关闭其借入的字体集合或布局。
 
-## 现在可做的分页
+## 同宽分页
+
+`PdfWriter.pages(layout: TextLayout, size: PdfPageSize, content: Rect)` 接受已排好的同宽布局，自动分页。调用者需保持布局宽度与内容区匹配。超宽、超高或无效内容框会被拒绝。手动分栏时可直接使用下面的行 API。
 
 现有 [TextLayout.fitLines 和 lineBounds](https://github.com/scoop-lang/scoop-ui/blob/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc/src/scoop.graphics.text/src/lines.scoop) 适合同宽页面。以整行范围 `[first, endExclusive)` 消费已排好的布局。
 

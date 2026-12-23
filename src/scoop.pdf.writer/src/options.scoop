@@ -1,0 +1,40 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+
+/** JPEG quality applies only to opaque bitmaps suitable for lossy compression. */
+public enum PdfImageEncoding {
+    Lossless, Jpeg(Int)
+}
+
+/** DPI affects effects rasterized by SkPDF, not the size of the page or its glyphs. */
+public struct PdfWriteOptions(
+    val metadata: PdfMetadata = PdfMetadata(),
+    val imageEncoding: PdfImageEncoding = PdfImageEncoding.Lossless,
+    val rasterDpi: Double = 72.0,
+    val maxPages: Long = 10000L,
+    val maxOutputBytes: Long = 134217728L
+)
+
+internal fun PdfWriteOptions.quality(): Int {
+    if (!rasterDpi.isFinite() ||
+        rasterDpi.toFloat() <=
+        0.0f ||
+        !rasterDpi.toFloat().isFinite() ||
+        maxPages <=
+        0L ||
+        maxPages >
+        Int.MAX_VALUE.toLong() ||
+        maxOutputBytes <=
+        0L
+    )
+        throw IllegalArgumentException(Some("invalid PDF output limits or raster DPI"))
+    return when (imageEncoding) {
+        case Lossless -> 101
+
+        case Jpeg(val n) -> {
+            if (n < 0 || n > 100) throw IllegalArgumentException(Some("invalid PDF JPEG quality"))
+            n
+        }
+    }
+}

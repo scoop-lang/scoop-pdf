@@ -1,0 +1,146 @@
+package scoop.pdf.writer
+
+import scoop.pdf.*
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.test.*
+
+private class Borrow {
+    var writer: PdfWriter? = None
+    var canvas: Canvas? = None
+}
+
+private fun contains(bytes: Array<Byte>, literal: String): Boolean {
+    val target = literal.toByteArray()
+    for (start in 0L..(bytes.size - target.size)) {
+        var i = 0L
+        while (i < target.size && bytes[start + i] == target[i])
+            i += 1L
+        if (i == target.size) return true
+    }
+    return false
+}
+
+@Test
+private class DocumentTests {
+    private val size = PdfPageSize(240.0, 160.0)
+    @Test
+    fun options() {
+        assertEquals(101, PdfWriteOptions().quality())
+        assertEquals(85, PdfWriteOptions(imageEncoding = PdfImageEncoding.Jpeg(85)).quality())
+        assertFailsWith<IllegalArgumentException> {
+            PdfWriteOptions(imageEncoding = PdfImageEncoding.Jpeg(101)).quality()
+        }
+        assertFailsWith<IllegalArgumentException> {
+            PdfWriteOptions(rasterDpi = Double.NaN).quality()
+        }
+        assertFailsWith<IllegalArgumentException> { PdfWriteOptions(maxPages = 0L).quality() }
+        assertFailsWith<IllegalArgumentException> {
+            writePdf { doc -> doc.page(PdfPageSize(0.0, 9.0)) { _ -> Unit } }
+        }
+    }
+    @Test
+    fun generatedDocument() {
+        val info = PdfMetadata(title = Some("PDF output"), author = Some("Scoop"))
+        val out = writePdf(PdfWriteOptions(metadata = info)) { doc ->
+            doc
+                .page(size) { page ->
+                    page.canvas.drawRect(Rect(5.0, 10.0, 20.0, 15.0), Paint(Color.Black))
+                    assertEquals(0L, page.index)
+                }
+            doc
+                .page(PdfPageSize(250.0, 150.0)) { page ->
+                    assertEquals(1L, page.index)
+                    assertEquals(250.0, page.size.width)
+                }
+        }
+        assertEquals(2L, out.pageCount)
+        assertTrue(out.bytes.size > 100L)
+        assertTrue(contains(out.bytes, "%PDF-"))
+        assertTrue(contains(out.bytes, "%%EOF"))
+        assertTrue(contains(out.bytes, "PDF output"))
+        assertTrue(contains(out.bytes, "/Count 2"))
+    }
+    @Test
+    fun abortAndBorrow() {
+        val escaped = Borrow()
+        assertFailsWith<IllegalStateException> {
+            writePdf { doc ->
+                escaped.writer = Some(doc)
+                assertFailsWith<IllegalArgumentException> {
+                    doc
+                        .page(size) { page ->
+                            escaped.canvas = Some(page.canvas)
+                            throw IllegalArgumentException(Some("interrupt"))
+                        }
+                }
+                doc.page(size) { _ -> Unit }
+            }
+        }
+        assertFailsWith<IllegalStateException> { escaped.writer!!.page(size) { _ -> Unit } }
+        assertFailsWith<IllegalStateException> { escaped.canvas!!.translate(0.0, 1.0) }
+        assertFailsWith<IllegalStateException> { writePdf { _ -> Unit } }
+        assertFailsWith<IllegalStateException> {
+            writePdf { doc -> doc.page(size) { _ -> doc.page(size) { _ -> Unit } } }
+        }
+    }
+    @Test
+    fun limits() {
+        assertFailsWith<PdfException> {
+            writePdf(PdfWriteOptions(maxOutputBytes = 40L)) { doc -> doc.page(size) { _ -> Unit } }
+        }
+        assertFailsWith<PdfException> {
+            writePdf(PdfWriteOptions(maxPages = 1L)) { doc ->
+                doc.page(size) { _ -> Unit }
+                doc.page(size) { _ -> Unit }
+            }
+        }
+    }
+    @Test
+    fun linePagination() {
+        FontCollection()
+            .use { fonts ->
+                Paragraph(fonts, "First\nSecond")
+                    .use { paragraph ->
+                        paragraph
+                            .layout(200.0)
+                            .use { layout ->
+                                val first = layout.lineBounds(TextLineRange(0L, 1L))
+                                val out = writePdf { doc ->
+                                    doc
+                                        .pages(
+                                            layout,
+                                            size,
+                                            Rect(0.0, 0.0, 200.0, first.height + 0.5)
+                                        )
+                                }
+                                assertEquals(2L, out.pageCount)
+                                assertFailsWith<IllegalArgumentException> {
+                                    writePdf { doc ->
+                                        doc.pages(layout, size, Rect(0.0, 0.0, 200.0, 0.1))
+                                    }
+                                }
+                            }
+                    }
+            }
+    }
+    @Test
+    fun imageEncoding() {
+        val pixels = Array<Byte>(40L * 40L * 4L) { i ->
+            if (i % 4L == 3L) 255.toByte() else (i % 251L).toByte()
+        }
+        Image
+            .fromRgba(40, 40, pixels)
+            .use { image ->
+                val out = writePdf(PdfWriteOptions(imageEncoding = PdfImageEncoding.Jpeg(85))) {
+                    doc
+                    ->
+                    doc
+                        .page(size) { page ->
+                            page.canvas.drawImage(image, Rect(0.0, 0.0, 40.0, 40.0))
+                        }
+                }
+                assertTrue(contains(out.bytes, "/DCTDecode"))
+            }
+    }
+}
