@@ -21,7 +21,7 @@ internal class SearchSession(
     val options: PdfSearchOptions,
     val pages: Long
 ) : Closeable {
-    val token = PdfCancellation()
+    val token = PdfCancellation(options.cancellation)
     private val results = ArrayList<PdfMatch>()
     private var availableContours = options.maxQuads
     private var scanned = 0L
@@ -32,7 +32,7 @@ internal class SearchSession(
             reachedLimit
         )
     private val reachedLimit: Boolean get() = results.size >= options.maxMatches
-    val cancelled: Boolean get() = token.isCancelled || (options.cancellation?.isCancelled ?: false)
+    val cancelled: Boolean get() = token.isCancelled
     fun request(): PdfSearchOptions = options.{
         maxMatches: options.maxMatches - results.size,
         maxQuads: availableContours,

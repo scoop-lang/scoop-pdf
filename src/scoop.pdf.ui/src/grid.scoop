@@ -1,0 +1,67 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.reader.*
+
+/** Keep padding identical in the memory estimate and the worker render request. */
+internal const val FILTER_OUTSET: Int = 2
+
+/** A continuous range of global tile columns or rows. Sum the padded lengths
+ * before taking the Cartesian product, without allocating a trial tile list. */
+internal struct GridAxis(val first: Long, val count: Long, val extent: Long, val edge: Long) {
+    fun origin(index: Long): Long = first + index * edge
+    fun length(index: Long): Long = min(edge, extent - origin(index))
+    val maxLength: Long get() = min(edge + 2L * FILTER_OUTSET.toLong(), extent)
+    val total: Long
+        get() {
+            if (count == 0L) return 0L
+            val stop = min(extent, origin(count))
+            val pad = FILTER_OUTSET.toLong()
+            // Last partial tile can shorten an internal pad. This is a safe upper bound.
+            val seams = 2L * pad * (count - 1L)
+            return stop - first + min(pad, first) + seams + min(pad, extent - stop)
+        }
+}
+
+internal struct TileGrid(val x: GridAxis, val y: GridAxis) {
+    val bytes: Long get() = x.total * y.total * 4L
+    val largest: Long get() = x.maxLength * y.maxLength
+    fun regions(): Array<PdfPixelRect> = Array<PdfPixelRect>(x.count * y.count) { i ->
+        val col = i % x.count
+        val row = i / x.count
+        PdfPixelRect(
+            x.origin(col).toInt(), y.origin(row).toInt(),
+            x.length(col).toInt(), y.length(row).toInt()
+        )
+    }
+}
+
+private fun gridAxis(
+    start: Double,
+    span: Double,
+    density: Double,
+    full: Int,
+    edge: Long
+): GridAxis {
+    val first = max(0L, floor(start * density).toLong()) / edge * edge
+    val past = min(full.toLong(), ceil((start + span) * density).toLong())
+    val count = max(0L, (past - first + edge - 1L) / edge)
+    return GridAxis(first, count, full.toLong(), edge)
+}
+
+/** A missing grid asks Sampling to try a coarser scale. An empty grid means
+ * that the page is outside this viewport and incurs no cost. */
+internal fun PdfPagePlacement.visibleGrid(viewport: Rect, density: Double, edge: Int): TileGrid? {
+    requireView(
+        density.isFinite() && density > 0.0 && edge >= 16 && edge <= 4096,
+        "invalid tile scale or edge"
+    )
+    val empty = GridAxis(0L, 0L, 0L, edge.toLong())
+    val clip = overlap(bounds, viewport) ?: return Some(TileGrid(empty, empty))
+    val full = size.rasterBounds(zoom * density, turn) ?: return None
+    val x = gridAxis(clip.x - bounds.x, clip.width, density, full.width, edge.toLong())
+    val y = gridAxis(clip.y - bounds.y, clip.height, density, full.height, edge.toLong())
+    if (x.count * y.count > 16384L) return None
+    return Some(TileGrid(x, y))
+}

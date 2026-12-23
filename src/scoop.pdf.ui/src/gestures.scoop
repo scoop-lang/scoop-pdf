@@ -23,29 +23,48 @@ internal class ViewGestures(
                 case Changed(val s) -> magnify(s)
                 case Ended(val s) -> magnify(s)
                 case Discrete(val s) -> magnify(s)
-                case Cancelled(_, _) -> previous = None
+                case Cancelled(_, _) -> endPan()
             }
         }
-    private val drag = scope
-        .drag(area, DragOptions(DragAxis.Vertical, enabled = enabled, mouse = false)) { event ->
-            when (event) {
-                case Started(val s) -> {
-                    previous = Some(s.start)
-                    move(s)
-                }
+    // Each Drag drops a candidate when the other axis dominates. Listen for
+    // both starts, then consume two-dimensional deltas from a single owner.
+    private var active: DragAxis? = None
+    private val vertical = scope
+        .drag(
+            area, DragOptions(DragAxis.Vertical, enabled = enabled, mouse = false)
+        ) { event -> handle(DragAxis.Vertical, event) }
+    private val horizontal = scope
+        .drag(
+            area, DragOptions(DragAxis.Horizontal, enabled = enabled, mouse = false)
+        ) { event -> handle(DragAxis.Horizontal, event) }
 
-                case Moved(val s) -> move(s)
-
-                case Ended(val s) -> {
-                    move(s)
-                    previous = None
-                }
-
-                case Cancelled(_, _) -> previous = None
+    private fun handle(axis: DragAxis, event: DragEvent) {
+        when (event) {
+            case Started(val s) -> {
+                if (active != None || pinch.isTransforming) return
+                active = Some(axis)
+                previous = Some(s.start)
+                move(s)
             }
+
+            case Moved(val s) -> if (active == Some(axis)) move(s)
+
+            case Ended(val s) -> {
+                if (active != Some(axis)) return
+                move(s)
+                endPan()
+            }
+
+            case Cancelled(_, _) -> if (active == Some(axis)) endPan()
         }
-    private fun magnify(sample: TransformGestureSample) {
+    }
+
+    private fun endPan() {
+        active = None
         previous = None
+    }
+    private fun magnify(sample: TransformGestureSample) {
+        endPan()
         if (sample.scaleDelta != 1.0) zoom(sample.scaleDelta, sample.position)
     }
     private fun move(sample: DragSample) {
@@ -57,7 +76,11 @@ internal class ViewGestures(
     }
     public override fun close() {
         try {
-            drag.close()
+            try {
+                vertical.close()
+            } finally {
+                horizontal.close()
+            }
         } finally {
             pinch.close()
         }

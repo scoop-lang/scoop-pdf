@@ -201,3 +201,106 @@ private class PdfSelectionTest {
         assertFailsWith<IllegalStateException> { queue.submit(0) { _ -> Unit } }
     }
 }
+
+@Test
+private class PdfBoundaryTest {
+    @Test
+    fun noTextBetweenPages() {
+        openPdf(example())
+            .use { doc ->
+                val a = doc.textPage(0L)
+                val b = doc.textPage(1L)
+                val first = a.position(0L)
+                val last = b.position(b.text.byteLength)
+                val left = a.position(a.text.byteLength)
+                val right = b.position(0L)
+                val gap = PdfRange(left, right)
+                val target = ViewTarget({ _, _ -> ReadTicket() }, { Unit })
+                target.reset(Some(doc.id), true)
+                target.first = Some(first)
+                target.last = Some(last)
+                target.setSelection(Some(TextSelection(left, right)))
+                assertFalse(doc.readRange(gap).hasContent)
+                assertTrue(target.markEmpty(gap))
+                assertFalse(target.canCopy)
+                target.setSelection(Some(TextSelection(right, left)))
+                assertFalse(target.canCopy)
+                assertTrue(presentValue(target.fullRange()))
+                target.setSelection(Some(TextSelection(first, last)))
+                assertFalse(target.markEmpty(gap))
+                assertTrue(target.canCopy)
+                target.reset(Some(doc.id), true)
+                assertFalse(target.markEmpty(gap))
+            }
+    }
+
+    @Test
+    fun missingCaretDoesNotTurnPage() {
+        openPdf(example())
+            .use { doc ->
+                val first = doc.textPage(0L)
+                val page = doc.textPage(1L)
+                val move = PageNavigation(
+                    { i -> if (i == 0L) Some(first) else Some(page) },
+                    { None }, { _ -> Unit }, { PdfTurn.R90 }, { 2L }
+                )
+                val p = first.position(8L)
+                assertTrue(first.caret(p) == None)
+                val rect = Rect(0.0, 0.0, 500.0, 500.0)
+                val lost = move.move(TextSelection(p, p), TextMovement.Left, true, None, rect)
+                assertFalse(presentValue(lost))
+                val edge = first.position(0L)
+                val next = move
+                    .move(TextSelection(edge, edge), TextMovement.Left, true, None, rect)!!
+                assertEquals(1L, next.selection.cursor.pageIndex)
+                assertEquals(edge, next.selection.anchor)
+            }
+    }
+
+    @Test
+    fun pendingPageDoesNotClaimMovement() {
+        openPdf(example())
+            .use { doc ->
+                val page = doc.textPage(0L)
+                val edge = page.position(page.text.byteLength)
+                val trace = ReadProbe()
+                val nav = PageNavigation(
+                    { i -> if (i == 0L) Some(page) else None }, { None },
+                    { i -> trace.changes += i.toInt() }, { PdfTurn.R0 }, { 2L },
+                    { _ -> trace.done = true }
+                )
+                val viewport = Rect(0.0, 0.0, 300.0, 200.0)
+                val pending = nav
+                    .move(TextSelection(edge, edge), TextMovement.Forward, false, None, viewport)
+                assertFalse(presentValue(pending))
+                assertEquals(1, trace.changes)
+                assertFalse(trace.done)
+            }
+    }
+
+    @Test
+    fun cancelledSearchStopsWorker() {
+        val host = PdfCancellation()
+        val options = PdfSearchOptions(cancellation = Some(host))
+        val session = SearchSession("office", options, 2L)
+        val job = session.request()
+        host.cancel()
+        assertTrue(session.cancelled && job.cancellation!!.isCancelled)
+        session.close()
+    }
+}
+
+@Test
+private class SelectionTickets {
+    @Test
+    fun cancelByReadAndRevision() {
+        val revision = PdfCancellation()
+        val copy = ReadTicket(Some(revision))
+        val read = ReadTicket(Some(revision))
+        copy.close()
+        assertFalse(read.cancellation.isCancelled)
+        revision.cancel()
+        assertTrue(read.cancellation.isCancelled)
+        read.close()
+    }
+}

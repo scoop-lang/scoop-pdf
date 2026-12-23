@@ -95,6 +95,7 @@ internal class PageState(val index: Long) : Closeable {
     val token = PdfCancellation()
     var measured = false
     var pendingAnchor: PendingAnchor? = None
+    var pendingCaret: PendingCaret? = None
     // Count text, projected records and spatial index entries separately from images.
     val weight: Long
         get() {

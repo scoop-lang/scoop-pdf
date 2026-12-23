@@ -64,6 +64,7 @@ internal class AccessiblePage(
             .withState { scene ->
                 scene.concat(place.pageToView)
                 val area = Rect(0.0, 0.0, place.size.width, place.size.height)
+                scene.clipRect(area)
                 for (block in blocks)
                     block.present(scene, area)
             }
@@ -164,8 +165,9 @@ private class SnapshotBuilder(private val page: PdfTextPage) {
         val edges = page.index.graphemes
         while (stop < edges.size && edges[stop] <= span.bytes.end) {
             val end = edges[stop]
-            if (end > base) appendCaret(carets, end, base, PdfAffinity.Upstream)
-            if (end < span.bytes.end) appendCaret(carets, end, base, PdfAffinity.Downstream)
+            if (end > base || end == 0L) appendCaret(carets, end, base, PdfAffinity.Upstream)
+            if (end < span.bytes.end || end == page.text.byteLength)
+                appendCaret(carets, end, base, PdfAffinity.Downstream)
             // The boundary belongs to the preceding and the following block.
             if (end == span.bytes.end) break
             stop += 1L

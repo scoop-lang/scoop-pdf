@@ -107,3 +107,69 @@ private class ViewerPlacement {
         assertEquals(5L, stack.visible()[0L].pageIndex)
     }
 }
+
+@Test
+private class SamplingTest {
+    private val origin = Point(0.0, 0.0)
+
+    @Test
+    fun precisionBeforeAllocation() {
+        val page = PdfPagePlacement(0L, PdfPageSize(1.0e10, 400.0), origin, 32.0, PdfTurn.R90)
+        val viewport = Rect(1.0, 1.0, 500.0, 400.0)
+        val sampling = Sampling(PdfViewOptions(density = 4.0))
+        val plan = sampling.choose([page], viewport, page.zoom)
+        assertTrue(plan.detail < 0.0001)
+        val full = page.size.rasterBounds(page.zoom * plan.detail, page.turn)!!
+        val tiles = page.tiles(viewport, plan.detail, plan.tileSize)
+        assertEquals(1L, tiles.size)
+        assertTrue(tiles[0L].width <= full.width && tiles[0L].height <= full.height)
+    }
+
+    @Test
+    fun budgetBeforeEnumeratingTiles() {
+        val page = PdfPagePlacement(0L, PdfPageSize(65536.0, 65536.0), origin, 1.0)
+        val sampling = Sampling(PdfViewOptions(tileSize = 64, maxRasterBytes = 65536L))
+        assertTrue(page.visibleGrid(page.bounds, 1.0, 64) == None)
+        val plan = sampling.choose([page], page.bounds, 1.0)
+        val grid = page.visibleGrid(page.bounds, plan.detail, plan.tileSize)!!
+        assertTrue(grid.bytes <= sampling.resident)
+        assertTrue(grid.regions().size > 0L)
+    }
+
+    @Test
+    fun smallerBuffersKeepScale() {
+        val page = PdfPagePlacement(0L, PdfPageSize(240.0, 180.0), origin, 1.0)
+        val sampling = Sampling(PdfViewOptions())
+        val limits = PdfReadLimits(maxPixels = 4096L, maxBitmapBytes = 5200L)
+        val plan = sampling.choose([page], page.bounds, 1.0, limits)
+        assertEquals(1.0, plan.detail)
+        assertEquals(32, plan.tileSize)
+        val reduced = sampling.choose([page], page.bounds, 1.0, PdfReadLimits(maxPixels = 1L))
+        assertEquals(1L, page.visibleGrid(page.bounds, reduced.detail, reduced.tileSize)!!.largest)
+    }
+
+    @Test
+    fun caretInsideViewport() {
+        val clip = Rect(10.0, 10.0, 20.0, 15.0)
+        assertTrue(clipCaret(Point(7.0, 12.0), Point(12.0, 7.0), clip, 1.0) == None)
+        val r = clipCaret(Point(30.0, 2.0), Point(30.0, 35.0), clip, 0.5)!!
+        assertEquals(Rect(28.0, 10.0, 2.0, 15.0), r)
+    }
+}
+
+@Test
+private class NavigationGeometry {
+    @Test
+    fun revealAfterQuarterTurn() {
+        val place = PdfPagePlacement(
+            0L,
+            PdfPageSize(400.0, 500.0),
+            Point(0.0, 0.0),
+            1.0,
+            PdfTurn.R90
+        )
+        val caret = PdfCaret(PdfPoint(180.0, 420.0), PdfPoint(180.0, 432.0))
+        val viewport = Rect(100.0, 50.0, 100.0, 100.0)
+        assertEquals(Point(-32.0, 30.0), place.revealDelta(caret, viewport))
+    }
+}

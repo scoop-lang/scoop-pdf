@@ -31,7 +31,9 @@ internal fun PdfQuad.contour(): Quad = Quad(
 
 internal class SelectionScene(
     public override val contentRevision: Long,
-    private val pages: Array<PageHit>
+    private val pages: Array<PageHit>,
+    private val viewport: Rect? = None,
+    private val density: Double = 1.0
 ) : TextSelectionFrame<PdfPosition> {
     private var closed = false
     private fun checkOpen() {
@@ -42,10 +44,11 @@ internal class SelectionScene(
     }
     public override fun hitTest(point: Point, nearest: Boolean): SelectionHit<PdfPosition> {
         checkOpen()
+        if (!nearest && !(viewport?.contains(point) ?: true)) return SelectionHit.Miss
         var best: PageHit? = None
         var cost = Double.MAX_VALUE
         for (item in pages) {
-            val r = item.placement.bounds
+            val r = pageClip(item.placement) ?: continue
             if (r.contains(point)) {
                 best = Some(item)
                 break
@@ -83,6 +86,11 @@ internal class SelectionScene(
         }
         return None
     }
+    private fun pageClip(place: PdfPagePlacement): Rect? {
+        val view = viewport ?: return Some(place.bounds)
+        return overlap(place.bounds, view)
+    }
+
     public override fun caret(position: PdfPosition): Rect? {
         checkOpen()
         for (item in pages) {
@@ -90,16 +98,8 @@ internal class SelectionScene(
             if (place.pageIndex != position.pageIndex) continue
             val page = item.page ?: return None
             val edge = page.caret(position) ?: return None
-            val a = place.viewPoint(edge.start)
-            val b = place.viewPoint(edge.end)
-            return Some(
-                Rect(
-                    min(a.x, b.x),
-                    min(a.y, b.y),
-                    max(1.0, abs(a.x - b.x)),
-                    max(1.0, abs(a.y - b.y))
-                )
-            )
+            val clip = pageClip(place) ?: return None
+            return clipCaret(place.viewPoint(edge.start), place.viewPoint(edge.end), clip, density)
         }
         return None
     }
@@ -110,7 +110,8 @@ internal class SelectionScene(
         for (item in pages) {
             val page = item.page ?: continue
             val place = item.placement
-            val clip = overlap(visible, place.bounds) ?: continue
+            val area = pageClip(place) ?: continue
+            val clip = overlap(visible, area) ?: continue
             for (q in page.quads(r)) {
                 val outline = place.pageToView.map(q.contour())
                 clipOverlay(outline, clip, output)
@@ -120,8 +121,8 @@ internal class SelectionScene(
     }
 }
 
-internal class ReadTicket : Closeable {
-    val cancellation = PdfCancellation()
+internal class ReadTicket(parent: PdfCancellation? = None) : Closeable {
+    val cancellation = PdfCancellation(parent)
     public override fun close() {
         cancellation.cancel()
     }
@@ -137,10 +138,11 @@ internal class ViewTarget(
     private var copyAllowed = false
     var first: PdfPosition? = None
     var last: PdfPosition? = None
-    var empty = false
+    private var empty = false
+    private var emptySelection: PdfRange? = None
     public override val selection: TextSelection<PdfPosition>? get() = endpoints
     public override val contentRevision: Long get() = revision
-    public override val canCopy: Boolean get() = copyAllowed && !empty
+    public override val canCopy: Boolean get() = copyAllowed && !empty && emptySelection == None
     fun reset(id: PdfDocumentId?, allowed: Boolean) {
         revision += 1L
         identity = id
@@ -149,6 +151,7 @@ internal class ViewTarget(
         first = None
         last = None
         empty = false
+        emptySelection = None
     }
     public override fun compare(a: PdfPosition, b: PdfPosition): Int {
         requireView(
@@ -159,31 +162,43 @@ internal class ViewTarget(
     }
     public override fun setSelection(value: TextSelection<PdfPosition>?): Boolean {
         when (value) {
-            case Some(val pair) -> compare(pair.anchor, pair.cursor)
-            case None -> {}
-        }
-        when (value) {
-            case None -> if (!presentValue(endpoints)) return false
-            case Some(val s) ->
+            case None -> {
+                if (!presentValue(endpoints)) return false
+                emptySelection = None
+            }
+
+            case Some(val s) -> {
+                compare(s.anchor, s.cursor)
                 when (endpoints) {
-                    case None -> {}
+                    case None -> Unit
                     case Some(val old) ->
-                        if (compare(s.anchor, old.anchor) ==
-                            0 &&
-                            compare(s.cursor, old.cursor) ==
-                            0 &&
-                            s.anchor.affinity ==
-                            old.anchor.affinity &&
-                            s.cursor.affinity ==
-                            old.cursor.affinity
-                        )
-                            return false
+                        if (s.anchor == old.anchor && s.cursor == old.cursor) return false
                 }
+                if (emptySelection !=
+                    None &&
+                    emptySelection !=
+                    Some(pdfRangeBetween(s.anchor, s.cursor))
+                )
+                    emptySelection = None
+            }
         }
         endpoints = value
         change()
         return true
     }
+    /** Page separators alone are not selectable content. Keep this negative
+     * answer for the logical interval, independent of drag direction or affinity. */
+    fun markEmpty(range: PdfRange): Boolean {
+        val s = endpoints ?: return false
+        if (pdfRangeBetween(s.anchor, s.cursor) != range || !canCopy) return false
+        emptySelection = Some(range)
+        when (fullRange()) {
+            case Some(val all) -> empty = PdfRange(all.start, all.end) == range
+            case None -> Unit
+        }
+        return true
+    }
+
     public override fun fullRange(): SelectionRange<PdfPosition>? {
         if (empty) return None
         val start = first ?: return None
@@ -213,6 +228,32 @@ private fun signed(p: Point, clip: Rect, side: Int): Double = when (side) {
     case 1 -> clip.x + clip.width - p.x
     case 2 -> p.y - clip.y
     else -> clip.y + clip.height - p.y
+}
+
+/** Clip the segment itself. The bounding box of an off-page diagonal may
+ * overlap the viewport even when the caret is wholly invisible. */
+internal fun clipCaret(a: Point, b: Point, clip: Rect, density: Double): Rect? {
+    var first = 0.0
+    var last = 1.0
+    for (side in 0..<4) {
+        val start = signed(a, clip, side)
+        val end = signed(b, clip, side)
+        if (start < 0.0 && end < 0.0) return None
+        if (start < 0.0) first = max(first, start / (start - end))
+        if (end < 0.0) last = min(last, start / (start - end))
+    }
+    if (last <= first) return None
+    val x0 = a.x + first * (b.x - a.x)
+    val y0 = a.y + first * (b.y - a.y)
+    val x1 = a.x + last * (b.x - a.x)
+    val y1 = a.y + last * (b.y - a.y)
+    // A terminal insertion point can be exactly on the right or bottom edge.
+    val thickness = max(1.0, 1.0 / density)
+    val w = min(clip.width, max(thickness, abs(x1 - x0)))
+    val h = min(clip.height, max(thickness, abs(y1 - y0)))
+    val x = max(clip.x, min(min(x0, x1), clip.x + clip.width - w))
+    val y = max(clip.y, min(min(y0, y1), clip.y + clip.height - h))
+    return Some(Rect(x, y, w, h))
 }
 
 /** A rotated contour may cross two page edges. Do not stretch its bounding box across the gap. */

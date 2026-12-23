@@ -57,37 +57,9 @@ public class PdfPagePlacement public constructor(
 
     /** Intersection with the global raster grid. Partial edge tiles never extend past the raster. */
     public fun tiles(viewport: Rect, density: Double, edge: Int = 512): Array<PdfPixelRect> {
-        requireView(
-            density.isFinite() && density > 0.0 && edge >= 16 && edge <= 4096,
-            "invalid tile scale or edge"
-        )
-        val clip = overlap(bounds, viewport) ?: return []
-        val scale = zoom * density
-        val width = ceil((if (sideways(turn)) size.height else size.width) * scale)
-        val height = ceil((if (sideways(turn)) size.width else size.height) * scale)
-        requireView(
-            width > 0.0 && height > 0.0 && max(width, height) <= Int.MAX_VALUE.toDouble(),
-            "raster outside pixel limit"
-        )
-        val block = edge.toLong()
-        val x0 = max(0L, floor((clip.x - bounds.x) * density).toLong()) / block * block
-        val y0 = max(0L, floor((clip.y - bounds.y) * density).toLong()) / block * block
-        val x1 = min(width.toLong(), ceil((clip.x + clip.width - bounds.x) * density).toLong())
-        val y1 = min(height.toLong(), ceil((clip.y + clip.height - bounds.y) * density).toLong())
-        val rows = (y1 - y0 + block - 1L) / block
-        val cols = (x1 - x0 + block - 1L) / block
-        if (rows <= 0L || cols <= 0L) return []
-        requireView(rows <= 16384L / cols, "too many visible tiles")
-        return Array<PdfPixelRect>(rows * cols) { i ->
-            val x = x0 + (i % cols) * block
-            val y = y0 + (i / cols) * block
-            PdfPixelRect(
-                x.toInt(),
-                y.toInt(),
-                min(block, width.toLong() - x).toInt(),
-                min(block, height.toLong() - y).toInt()
-            )
-        }
+        val grid = visibleGrid(viewport, density, edge) ?:
+            throw IllegalArgumentException(Some("PDF grid exceeds raster precision or tile count"))
+        return grid.regions()
     }
 }
 
@@ -232,6 +204,8 @@ internal class PageStack(
     }
 }
 
+internal struct PendingCaret(val position: PdfPosition, val revision: Long)
+
 internal struct PendingAnchor(val anchor: PageAnchor, val revision: Long)
 
 internal class PageAnchor(
@@ -265,4 +239,22 @@ internal class PageAnchor(
                 )
             )
     }
+}
+
+/** Minimum scroll that puts a caret inside the viewport. Use the midpoint
+ * to anchor an oversized edge so repeated commands cannot oscillate. */
+private fun revealDelta(start: Double, end: Double, origin: Double, extent: Double): Double {
+    val span = min(extent, abs(end - start))
+    val near = (start + end - span) * 0.5 - origin
+    if (near < 0.0) return near
+    return max(0.0, near + span - extent)
+}
+
+internal fun PdfPagePlacement.revealDelta(caret: PdfCaret, viewport: Rect): Point {
+    val start = viewPoint(caret.start)
+    val end = viewPoint(caret.end)
+    return Point(
+        revealDelta(start.x, end.x, viewport.x, viewport.width),
+        revealDelta(start.y, end.y, viewport.y, viewport.height)
+    )
 }
