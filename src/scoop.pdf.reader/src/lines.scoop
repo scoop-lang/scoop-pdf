@@ -26,7 +26,8 @@ private fun separated(first: PdfCharacter, second: PdfCharacter): Boolean {
 internal fun projectLines(
     index: TextIndex,
     logical: Array<PdfTextLine>,
-    records: Array<PdfCharacter>
+    records: Array<PdfCharacter>,
+    cancellation: PdfCancellation?
 ): Array<PdfTextLine> {
     val result = ArrayList<PdfTextLine>()
     var i = 0L
@@ -35,6 +36,7 @@ internal fun projectLines(
         var direction = PdfDirection.Unknown
         var previous: PdfCharacter? = None
         while (i < records.size && records[i].start < line.end) {
+            if (i % 256L == 0L) checkCancellation(cancellation)
             val c = records[i]
             i += 1L
             if (c.start >= line.visibleEnd || !index.isGrapheme(c.start)) continue

@@ -1,5 +1,7 @@
 package scoop.pdf.reader
 
+import scoop.pdf.*
+
 @CLayout
 internal struct NativePage(
     val width: Double,
@@ -42,6 +44,16 @@ internal fun lastOpenError(): Int
 
 @Extern(name = "scoop_pdf_close")
 internal fun closeDocument(doc: Ptr<Unit>)
+
+@Extern(name = "scoop_pdf_input_failed")
+private fun inputFailed(doc: Ptr<Unit>): Boolean
+
+internal fun checkInput(doc: Ptr<Unit>, pageIndex: Long? = None) {
+    @Unsafe {
+        if (inputFailed(doc))
+            throw PdfException(PdfError.InputFailure, "read PDF input", pageIndex, Some(-6L))
+    }
+}
 
 @Extern(name = "scoop_pdf_page_count")
 internal fun countPages(doc: Ptr<Unit>): Int

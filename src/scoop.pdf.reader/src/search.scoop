@@ -41,12 +41,20 @@ private fun fold(value: String, options: PdfSearchOptions): String {
     return if (compose) normalizeNfc(folded) else folded
 }
 
+private struct SearchUnit(
+    val code: Int,
+    val start: Long,
+    val end: Long,
+    val first: Boolean = true,
+    val last: Boolean = true
+)
+
 // Preserve the scalar's exact byte provenance in the literal path. Composition,
 // when requested, associates every output scalar with its entire source grapheme.
 private fun visit(
     index: TextIndex,
     options: PdfSearchOptions,
-    emit: (Int, Long, Long) -> Boolean
+    emit: (SearchUnit) -> Boolean
 ) {
     val compose = options.compatibility || options.canonicalEquivalence
     val join = options.joinHyphenatedWords
@@ -78,15 +86,26 @@ private fun visit(
             continue
         }
         if (!compose && !options.ignoreCase) {
-            if (!emit(ch.code, start, end)) return
+            if (!emit(SearchUnit(ch.code, start, end))) return
         } else if (ch.code < 128 && end == start + 1L) {
             val lower = options.ignoreCase && ch.code >= 65 && ch.code <= 90
-            if (!emit(if (lower) ch.code + 32 else ch.code, start, end)) return
+            if (!emit(SearchUnit(if (lower) ch.code + 32 else ch.code, start, end))) return
         } else {
             checkLimits(end - start <= QUERY_LIMIT, "PDF normalization unit exceeds byte limit")
             val value = if (compose) index.slice(ByteRange(start, end)) else ch.toString()
-            for (part in fold(value, options)) {
-                if (!emit(part.code, start, end)) return
+            val transformed = fold(value, options)
+            var partOffset = 0L
+            for (part in transformed) {
+                val first = partOffset == 0L
+                partOffset += scalarSize(part.code)
+                val unit = SearchUnit(
+                    part.code,
+                    start,
+                    end,
+                    first,
+                    partOffset == transformed.byteLength
+                )
+                if (!emit(unit)) return
             }
         }
     }
@@ -125,9 +144,9 @@ private fun prepare(query: String, options: PdfSearchOptions): Array<Int> {
         invalid("empty PDF search query or invalid search limit")
     checkLimits(query.byteLength <= QUERY_LIMIT, "PDF query exceeds byte limit")
     val pattern = ArrayList<Int>()
-    visit(TextIndex(query), options) { code, _, _ ->
+    visit(TextIndex(query), options) { unit ->
         checkLimits(pattern.size < QUERY_LIMIT, "expanded PDF query exceeds limit")
-        pattern.add(code)
+        pattern.add(unit.code)
         true
     }
     if (pattern.size == 0L) invalid("empty PDF search query after normalization")
@@ -152,14 +171,17 @@ internal class Search(query: String, val options: PdfSearchOptions) {
         length = 0L
         previousStart = -1L
         previousEnd = -1L
-        visit(page.index, options) { code, start, end ->
-            origins[write] = start
+        visit(page.index, options) { unit ->
+            val code = unit.code
+            // A single letter inside a multi-scalar fold is never an entire word.
+            origins[write] = if (options.wholeWord && !unit.first) -1L else unit.start
             write = (write + 1L) % pattern.size
             while (length > 0L && pattern[length] != code)
                 length = prefix[length - 1L]
             if (pattern[length] == code) length += 1L
             if (length == pattern.size) {
-                val accepted = accept(page, origins[write], end)
+                val whole = !options.wholeWord || (origins[write] >= 0L && unit.last)
+                val accepted = whole && accept(page, origins[write], unit.end)
                 length = if (accepted && !options.allowOverlap) 0L else prefix[length - 1L]
             }
             matches.size < options.maxMatches

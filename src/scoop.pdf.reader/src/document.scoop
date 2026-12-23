@@ -35,6 +35,7 @@ private fun openFailure(code: Int): PdfException {
         case 4 -> PdfError.PasswordRequiredOrInvalid
         case 5 -> PdfError.Unsupported
         case - 5 -> PdfError.LimitExceeded
+        case - 6 -> PdfError.InputFailure
         else -> PdfError.BackendFailure
     }
     val message = when (code) {
@@ -44,6 +45,7 @@ private fun openFailure(code: Int): PdfException {
         case - 3 -> "SCOOP_PDFIUM_LIBRARY must name an absolute library path"
         case - 4 -> "incompatible PDFium library. Install the release from scripts/pdfium.lock.json"
         case - 5 -> "PDF file exceeds input or file-offset limit"
+        case - 6 -> "read PDF input"
         else -> "open PDF"
     }
     return PdfException(kind, message, None, Some(code.toLong()))
@@ -101,9 +103,12 @@ private fun openSource(
         try {
             checkCancellation(options.cancellation)
             val pages = countPages(pointer).toLong()
+            checkInput(pointer)
             if (pages < 0L) throw PdfException(PdfError.InvalidDocument, "invalid PDF page count")
             checkLimits(pages <= limits.maxPages, "too many PDF pages")
             val flags = permissionsOf(pointer)
+            checkInput(pointer)
+            checkCancellation(options.cancellation)
             val policy = options.permissions ?: PdfPermissions(true, true, true, true)
             val extract = (flags and 16L) != 0L && policy.extractText
             return PdfDocument(
@@ -148,6 +153,7 @@ public class PdfDocument internal constructor(
     private fun checkOpen() {
         checkOwner()
         if (closed) throw IllegalStateException(Some("PDF document is closed"))
+        checkInput(pointer)
     }
     private fun checkIndex(index: Long) {
         checkOpen()
@@ -182,6 +188,7 @@ public class PdfDocument internal constructor(
                         return@withDataPointer getMetadata(pointer, key, p, 0L)
                     }
                 }
+            checkInput(pointer)
             if (size == 0L || size == 2L) return None
             if (size < 2L || size % 2L != 0L)
                 throw PdfException(PdfError.InputFailure, "invalid PDF metadata length")
@@ -193,7 +200,9 @@ public class PdfDocument internal constructor(
             bytes
                 .withDataPointer { p, n ->
                     @Unsafe {
-                        if (getMetadata(pointer, key, p, n) != n)
+                        val written = getMetadata(pointer, key, p, n)
+                        checkInput(pointer)
+                        if (written != n)
                             throw PdfException(PdfError.InputFailure, "read PDF metadata")
                     }
                 }
@@ -210,7 +219,9 @@ public class PdfDocument internal constructor(
                 case Some(val value) -> return value
                 case None -> Unit
             }
-            val resolved = getInfo(pointer, index.toInt()).info(id, index)
+            val data = getInfo(pointer, index.toInt())
+            checkInput(pointer, Some(index))
+            val resolved = data.info(id, index)
             pageDescriptions[index] = resolved
             return resolved
         }
@@ -234,6 +245,11 @@ public class PdfDocument internal constructor(
         return PdfTile(region.core, region.source(), raster)
     }
 
+    private fun failedText(index: Long): Nothing {
+        checkInput(pointer, Some(index))
+        throw PdfException(PdfError.TextFailure, "open PDF text page", Some(index))
+    }
+
     /** Extract a detached projection with original source records and page-relative geometry. */
     public fun textPage(index: Long, cancellation: PdfCancellation? = None): PdfTextPage {
         checkIndex(index)
@@ -241,20 +257,20 @@ public class PdfDocument internal constructor(
         checkText()
         val info = pageInfo(index)
         @Unsafe {
-            val text = getText(pointer, index.toInt(), limits.maxCharsPerPage) ?:
-                throw PdfException(PdfError.TextFailure, "open PDF text page", Some(index))
+            val text = getText(pointer, index.toInt(), limits.maxCharsPerPage) ?: failedText(index)
             try {
                 checkCancellation(cancellation)
+                checkInput(pointer, Some(index))
                 val count = countChars(text)
                 checkLimits(count != -2L, "too many PDF characters")
                 if (count < 0L)
                     throw PdfException(PdfError.TextFailure, "read PDF characters", Some(index))
-                val page = projectText(info, count, limits.maxTextBytesPerPage) { i ->
-                    if (i % 256L == 0L) checkCancellation(cancellation)
+                val page = projectText(info, count, limits.maxTextBytesPerPage, cancellation) { i ->
                     @Unsafe {
                         return@projectText getChar(text, i)
                     }
                 }
+                checkInput(pointer, Some(index))
                 checkCancellation(cancellation)
                 return page
             } finally {

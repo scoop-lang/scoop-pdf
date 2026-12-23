@@ -49,6 +49,10 @@ public struct PdfQuad(val p0: PdfPoint, val p1: PdfPoint, val p2: PdfPoint, val 
 @CLayout
 public struct PdfBox(val left: Double, val bottom: Double, val right: Double, val top: Double)
 
+public enum PdfPageDiagnostic {
+    MissingMediaBox, MissingCropBox, InvalidMediaBox, InvalidCropBox, ClippedCropBox, DisjointBoxes
+}
+
 public struct PdfPageInfo(
     val documentId: PdfDocumentId,
     val index: Long,
@@ -56,8 +60,13 @@ public struct PdfPageInfo(
     val cropBox: PdfBox?,
     val effectiveBox: PdfBox,
     val intrinsicRotation: PdfTurn,
-    val size: PdfPageSize
-)
+    val size: PdfPageSize,
+    val invalidMediaBox: Boolean = false,
+    val invalidCropBox: Boolean = false
+) {
+    /** Missing and invalid boxes are distinct. Rendering always uses the backend effective box. */
+    public val diagnostics: Array<PdfPageDiagnostic> get() = boxDiagnostics(this)
+}
 
 /** Integer, half-open area in the pixel grid of the full page after all rotations. */
 public struct PdfPixelRect(val x: Int, val y: Int, val width: Int, val height: Int)
@@ -107,17 +116,24 @@ public class PdfPosition internal constructor(
     public val byteOffset: Long,
     public val affinity: PdfAffinity
 ) : Equals<PdfPosition> {
-    public override operator fun equals(other: PdfPosition): Boolean = documentId ===
+    public fun sameBoundary(other: PdfPosition): Boolean = documentId ===
         other.documentId &&
         pageIndex ==
         other.pageIndex &&
         byteOffset ==
-        other.byteOffset &&
+        other.byteOffset
+
+    public override operator fun equals(other: PdfPosition): Boolean = sameBoundary(other) &&
         affinity ==
         other.affinity
 }
 
-public struct PdfRange(val start: PdfPosition, val end: PdfPosition)
+public struct PdfRange(val start: PdfPosition, val end: PdfPosition) : Equals<PdfRange> {
+    public val isCollapsed: Boolean get() = start.sameBoundary(end)
+    public override operator fun equals(other: PdfRange): Boolean = start
+        .sameBoundary(other.start) &&
+        end.sameBoundary(other.end)
+}
 
 public struct PdfCaret(val start: PdfPoint, val end: PdfPoint)
 

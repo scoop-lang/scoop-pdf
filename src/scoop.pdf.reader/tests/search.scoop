@@ -65,6 +65,8 @@ private class SearchTests {
     fun foldingAndJoinMapping() {
         val text = sample("Straße ﬃ Ｖ off-\nice\nhere StraßeX")
         val folded = PdfSearchOptions(ignoreCase = true, wholeWord = true)
+        assertEquals(0L, sample("ß").search("s", folded).size)
+        assertEquals(1L, sample("ß").search("SS", folded).size)
         val matches = text.search("STRASSE", folded)
         assertEquals(1L, matches.size)
         assertEquals("Straße", text.slice(matches[0L].range))

@@ -222,3 +222,55 @@ private class MultiPageTests {
             }
     }
 }
+
+private fun negativeOrigin(rotation: Int): Array<Byte> = encodeFixture(
+    [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        f"<< /Type /Page /Parent 2 0 R /MediaBox [-105 -80 180 110] /CropBox [-120 -40 100 160] /Rotate ${
+            rotation
+        } /Contents 4 0 R >>",
+        stream("0 0 1 rg -60 -20 20 20 re f")
+    ]
+)
+
+@Test
+private class PageBoxTests {
+    @Test
+    fun negativeAndClipped() {
+        val turns = [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]
+        for (i in 0L..<4L) {
+            openPdf(negativeOrigin(i.toInt() * 90))
+                .use { doc ->
+                    val info = doc.pageInfo(0L)
+                    assertEquals(PdfBox(-105.0, -40.0, 100.0, 110.0), info.effectiveBox)
+                    assertEquals(PdfPageDiagnostic.ClippedCropBox, info.diagnostics[0L])
+                    for (turn in turns) {
+                        val transform = info.placement(1.5, turn)
+                        for (
+                            point in [
+                                PdfPoint(-105.0, -40.0),
+                                PdfPoint(-105.0, 110.0),
+                                PdfPoint(100.0, -40.0),
+                                PdfPoint(100.0, 110.0),
+                                PdfPoint(-50.0, -10.0)
+                            ]
+                        ) {
+                            val local = info.pagePoint(point.x, point.y)
+                            val mapped = transform.map(local)
+                            val back = info.userPoint(transform.inverse(mapped))
+                            assertTrue(abs(back.x - point.x) < 0.01 && abs(back.y - point.y) < 0.01)
+                        }
+                        val center = transform.map(info.pagePoint(-50.0, -10.0))
+                        val pixel = PdfPixelRect(center.x.toInt(), center.y.toInt(), 1, 1)
+                        val tile = doc.render(0L, PdfRenderRequest(1.5, turn, Some(pixel)))
+                        assertEquals(255.toByte(), tile.pixels[0L])
+                        assertEquals(0.toByte(), tile.pixels[2L])
+                    }
+                    assertFailsWith<IllegalArgumentException> {
+                        info.placement(1.0, origin = PdfPoint(Double.MAX_VALUE, 0.0))
+                    }
+                }
+        }
+    }
+}

@@ -85,7 +85,49 @@ internal fun NativePage.info(id: PdfDocumentId, index: Long): PdfPageInfo {
     }
     val paper = if ((available and 1) != 0 && media.valid()) Some(media) else None
     val clip = if ((available and 2) != 0 && crop.valid()) Some(crop) else None
-    return PdfPageInfo(id, index, paper, clip, effective, turn, PdfPageSize(width, height))
+    val invalidMedia = (available and 1) != 0 && paper == None
+    val invalidCrop = (available and 2) != 0 && clip == None
+    return PdfPageInfo(
+        id,
+        index,
+        paper,
+        clip,
+        effective,
+        turn,
+        PdfPageSize(width, height),
+        invalidMedia,
+        invalidCrop
+    )
+}
+
+internal fun boxDiagnostics(info: PdfPageInfo): Array<PdfPageDiagnostic> {
+    val issues = ArrayList<PdfPageDiagnostic>()
+    if (info.mediaBox == None)
+        issues
+            .add(
+                if (info.invalidMediaBox)
+                    PdfPageDiagnostic.InvalidMediaBox
+                else
+                    PdfPageDiagnostic.MissingMediaBox
+            )
+    if (info.cropBox == None)
+        issues
+            .add(
+                if (info.invalidCropBox)
+                    PdfPageDiagnostic.InvalidCropBox
+                else
+                    PdfPageDiagnostic.MissingCropBox
+            )
+    val media = info.mediaBox ?: return issues.toArray()
+    val clip = info.cropBox ?: return issues.toArray()
+    val noWidth = clip.left >= media.right || clip.right <= media.left
+    val noHeight = clip.bottom >= media.top || clip.top <= media.bottom
+    val outsideX = clip.left < media.left || clip.right > media.right
+    val outsideY = clip.bottom < media.bottom || clip.top > media.top
+    if (noWidth || noHeight)
+        issues.add(PdfPageDiagnostic.DisjointBoxes)
+    else if (outsideX || outsideY) issues.add(PdfPageDiagnostic.ClippedCropBox)
+    return issues.toArray()
 }
 
 private fun pixels(length: Double, scale: Double): Int {
@@ -97,6 +139,7 @@ private fun pixels(length: Double, scale: Double): Int {
 
 /** Full integer pixel extent, independent of the optional tile region. */
 public fun PdfPageInfo.pixelBounds(request: PdfRenderRequest): PdfPixelRect {
+    size.validate()
     val scale = request.pixelsPerUnit
     if (!scale.isFinite() || !scale.toFloat().isFinite() || scale.toFloat() <= 0.0f)
         invalid("invalid PDF raster scale")
@@ -179,7 +222,7 @@ public fun PdfPageInfo.placement(
     origin: PdfPoint = PdfPoint(0.0, 0.0)
 ): PdfPageTransform {
     size.validate()
-    if (!scale.isFinite() || scale <= 0.0) invalid("invalid PDF scale")
+    if (!scale.isFinite() || scale <= 0.0 || !(1.0 / scale).isFinite()) invalid("invalid PDF scale")
     val transform = PdfPageTransform(size, scale, turn, checkPoint(origin))
     if (!transform.width.isFinite() ||
         !transform.height.isFinite() ||
@@ -189,6 +232,8 @@ public fun PdfPageInfo.placement(
         0.0
     )
         invalid("invalid PDF page transform")
+    val far = checkPoint(PdfPoint(origin.x + transform.width, origin.y + transform.height))
+    if (far.x <= origin.x || far.y <= origin.y) invalid("non-invertible PDF placement")
     return transform
 }
 
@@ -273,7 +318,7 @@ internal fun rasterize(
         result
             .withDataPointer { data, count ->
                 @Unsafe {
-                    if (!renderPage(
+                    val rendered = renderPage(
                         doc,
                         info.index.toInt(),
                         r.width,
@@ -284,7 +329,8 @@ internal fun rasterize(
                         data,
                         count
                     )
-                    )
+                    checkInput(doc, Some(info.index))
+                    if (!rendered)
                         throw PdfException(
                             PdfError.PageFailure,
                             "render PDF page",

@@ -96,6 +96,44 @@ private class ProjectionTests {
 @Test
 private class DenseTextTests {
     @Test
+    fun longLineStops() {
+        val info = page(PdfTurn.R0)
+        val count = 18000L
+        val text = projectText(info, count, count) { i ->
+            val x = 10.0 + i.toDouble() * 0.01
+            NativeCharacter(PdfBox(x, 50.0, x + 0.008, 51.0), identity, 65, 4)
+        }
+        for (i in 0L..<count) {
+            val step = text.move(text.position(i), PdfMovement.Right)
+            assertEquals(i + 1L, step!!.byteOffset)
+        }
+    }
+
+    @Test
+    fun interruptedProjection() {
+        val token = PdfCancellation()
+        val info = page(PdfTurn.R0)
+        assertFailsWith<PdfCancelledException> {
+            projectText(info, 600L, 600L, Some(token)) { i ->
+                if (i == 9L) token.cancel()
+                assertTrue(i < 256L)
+                NativeCharacter(info.effectiveBox, identity, 65, 0)
+            }
+        }
+        val failure = assertFailsWith<PdfException> {
+            projectText(info, 2L, 4L) { i ->
+                NativeCharacter(
+                    info.effectiveBox,
+                    identity,
+                    if (i == 0L) 13 else 10,
+                    if (i == 0L) 0 else 32
+                )
+            }
+        }
+        assertEquals(PdfError.TextFailure, failure.kind)
+    }
+
+    @Test
     fun indexedGeometry() {
         val info = page(PdfTurn.R0)
         val count = 181L * 200L

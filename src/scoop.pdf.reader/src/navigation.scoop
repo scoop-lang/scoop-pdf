@@ -2,7 +2,6 @@ package scoop.pdf.reader
 
 import scoop.text.Position
 import scoop.text.Affinity
-import scoop.math.abs
 
 /** Logical commands work without geometry. Physical commands use unzoomed page coordinates. */
 public enum PdfMovement {
@@ -79,9 +78,9 @@ internal fun moveOnPage(
     }
 }
 
-private fun PdfCaret.x(): Double = (start.x + end.x) * 0.5
+internal fun PdfCaret.x(): Double = (start.x + end.x) * 0.5
 
-private fun PdfCaret.y(): Double = (start.y + end.y) * 0.5
+internal fun PdfCaret.y(): Double = (start.y + end.y) * 0.5
 
 // Compare actual insertion edges. A missing caret (e.g. within a shared ligature)
 // never makes up a new stop. Horizontal movement stays on one projected line.
@@ -102,33 +101,5 @@ private fun physical(
     val y = origin?.y() ?: 0.0
     val line = page.lines[target]
     if (line.start == line.visibleEnd) return Some(page.position(line.start))
-    var best = Double.MAX_VALUE
-    var closest: PdfPosition? = None
-    for (i in page.firstEnd(line.start)..<page.fragments.size) {
-        val part = page.fragments[i]
-        if (part.lineIndex > target) break
-        if (part.lineIndex < target) continue
-        for (side in 0..1) {
-            val start = side == 0
-            val offset = if (start) part.start else part.end
-            if (horizontal && offset == p.byteOffset) continue
-            val edge = part.edge(start)
-            val dx = edge.x() - x
-            if (movement == PdfMovement.Left && dx >= 0.0) continue
-            if (movement == PdfMovement.Right && dx <= 0.0) continue
-            val dy = edge.y() - y
-            val distance = if (horizontal) dx * dx + dy * dy else abs(dx)
-            if (distance < best) {
-                best = distance
-                closest = Some(
-                    page
-                        .position(
-                            offset,
-                            if (start) PdfAffinity.Downstream else PdfAffinity.Upstream
-                        )
-                )
-            }
-        }
-    }
-    return closest
+    return page.contours.stop(page, p, movement, target, PdfPoint(x, y), horizontal)
 }

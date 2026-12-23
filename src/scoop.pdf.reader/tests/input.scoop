@@ -1,0 +1,88 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.test.*
+import scoop.compiler.includeBytes
+import scoop.platform.fs.*
+
+private fun protectedPage(): Array<Byte> = includeBytes("data/permissions.pdf")
+
+@Test
+private class InputTests {
+    @Test
+    fun classifiedFailures() {
+        assertEquals(PdfError.InvalidDocument, assertFailsWith<PdfException> { openPdf([]) }.kind)
+        assertEquals(
+            PdfError.InvalidDocument,
+            assertFailsWith<PdfException> { openPdf("%PDF-1.7\n".toByteArray()) }.kind
+        )
+        assertFailsWith<IllegalArgumentException> {
+            openPdf(protectedPage(), PdfOpenOptions(password = Some("a\u0000b")))
+        }
+        val failure = assertFailsWith<PdfException> { openPdf(protectedPage()) }
+        assertEquals(PdfError.PasswordRequiredOrInvalid, failure.kind)
+        assertEquals(4L, failure.backendCode!!)
+    }
+
+    @Test
+    fun currentIdentityAndHostRestrictions() {
+        val user = PdfOpenOptions(password = Some("reader"))
+        openPdf(protectedPage(), user)
+            .use { doc ->
+                assertFalse(doc.permissions.extractText)
+                assertFalse(doc.permissions.copy)
+                assertFalse(doc.permissions.print)
+                assertEquals(72, doc.render(0L, PdfRenderRequest(1.0)).width)
+                assertEquals(
+                    PdfError.PermissionDenied,
+                    assertFailsWith<PdfException> { doc.textPage(0L) }.kind
+                )
+                assertEquals(
+                    PdfError.PermissionDenied,
+                    assertFailsWith<PdfException> { doc.search("red") }.kind
+                )
+            }
+        val owner = PdfOpenOptions(password = Some("creator"))
+        openPdf(protectedPage(), owner)
+            .use { doc ->
+                assertTrue(doc.permissions.copy)
+                assertTrue(doc.permissions.print)
+                assertEquals(PdfTextStatus.Empty, doc.textPage(0L).status)
+            }
+        val policy = PdfPermissions(true, false, false, false)
+        openPdf(protectedPage(), owner.{permissions: Some(policy)})
+            .use { doc ->
+                assertEquals(policy, doc.permissions)
+                val start = doc.textPage(0L).position(0L)
+                assertEquals(
+                    PdfError.PermissionDenied,
+                    assertFailsWith<PdfException> { doc.copy(PdfRange(start, start)) }.kind
+                )
+            }
+    }
+
+    @Test
+    fun shortReadCannotPublishPartialResults() {
+        val file = createTempFile()
+        try {
+            file.writeAllBytes(includeBytes("data/registry-text-output.pdf"))
+            openPdfFile(file)
+                .use { doc ->
+                    // Break the caller's file-stability contract deliberately. Short
+                    // reads from the still-open descriptor must poison later calls.
+                    file.writeAllBytes([])
+                    val failure = assertFailsWith<PdfException> {
+                        doc.render(0L, PdfRenderRequest(1.0))
+                    }
+                    assertEquals(PdfError.InputFailure, failure.kind)
+                    assertEquals(-6L, failure.backendCode!!)
+                    assertEquals(
+                        PdfError.InputFailure,
+                        assertFailsWith<PdfException> { doc.search("office") }.kind
+                    )
+                }
+        } finally {
+            file.delete()
+        }
+    }
+}

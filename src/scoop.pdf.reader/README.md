@@ -65,3 +65,5 @@ openPdf(bytes).use { doc ->
 - `canonicalEquivalence` 对每个字素做 NFC。`compatibility` 额外展开兼容字符，如 `ﬃ`。同一个来源扩展出的多个标量都映射到整个来源字素。Unicode 18 兼容表与[生成器](tools/compatibility.py)、[许可](src/data/LICENSE)随源码提供。
 - `ignoreLineBreaks` 忽略 LF。`joinHyphenatedWords` 在检索流中去掉连字符及相邻的 LF，支持 ASCII 短横、U+2010、U+00AD。复制保留两者。这个选项按字符处理，可能会连接原先语义独立的词。
 - `allowOverlap` 允许交叠的命中。`maxMatches` 默认 10,000，达到即停止。`maxQuads` 默认 1,000,000，超过报限额错误。查询串至多 65,536 字节，转换后至多 65,536 个标量，单个需规范化的来源字素至多 65,536 字节。空查询会被拒绝。
+
+`PdfPageInfo.diagnostics` 区分未提供、无效、部分裁剪及不相交的页框。`PdfPosition.sameBoundary` 和 `PdfRange.isCollapsed` 按逻辑端点判断，选区相等忽略亲和性。直接比较两个插入位置会保留亲和性。文件路径读取超过限制时 `backendCode` 为 -5，发生越界或短读时为 -6。短读后该文档不再交付结果，请关闭并重新打开稳定的输入。

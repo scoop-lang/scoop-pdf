@@ -127,6 +127,8 @@ void unload(Library lib) { dlclose(lib); }
     F(int, FPDFText_GetMatrix, (Handle, int, Matrix*)) \
     F(int, FPDFText_GetCharOrigin, (Handle, int, double*, double*))
 
+// The gate is constructed before and destroyed after the loaded runtime.
+std::mutex gate;
 struct Backend {
     Library library = nullptr;
 #define DECLARE(ret, name, args) ret (*name) args = nullptr;
@@ -148,6 +150,7 @@ struct Backend {
     }
 
     ~Backend() {
+        std::lock_guard<std::mutex> lock(gate);
         if (library) {
             FPDF_DestroyLibrary();
             unload(library);
@@ -158,6 +161,5 @@ struct Backend {
 
 // PDFium documents are thread-affine in Scoop. Separate owner threads still
 // share one lock. Never call a managed function while it is held.
-std::mutex gate;
 Backend api;
 }

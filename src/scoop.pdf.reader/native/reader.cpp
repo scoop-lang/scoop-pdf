@@ -11,8 +11,12 @@ struct Document {
     std::FILE* file = nullptr;
     FileAccess access{};
     Handle handle = nullptr;
+    bool inputFailed = false;
     ~Document() {
-        if (handle) api.FPDF_CloseDocument(handle);
+        if (handle) {
+            std::lock_guard<std::mutex> lock(gate);
+            api.FPDF_CloseDocument(handle);
+        }
         if (file) std::fclose(file);
     }
 };
@@ -56,8 +60,11 @@ struct Text {
     Character read(int i) const {
         Character c{};
         c.code = static_cast<int32_t>(api.FPDFText_GetUnicode(handle, i));
-        if (api.FPDFText_IsGenerated(handle, i) == 1) c.flags |= 1;
-        if (api.FPDFText_HasUnicodeMapError(handle, i) == 1) c.flags |= 2;
+        const int generated = api.FPDFText_IsGenerated(handle, i);
+        const int mapping = api.FPDFText_HasUnicodeMapError(handle, i);
+        if (generated < 0 || mapping < 0) c.flags |= 32;
+        if (generated == 1) c.flags |= 1;
+        if (mapping == 1) c.flags |= 2;
         auto& b = c.bounds;
         if (api.FPDFText_GetCharBox(handle, i, &b.left, &b.right, &b.bottom, &b.top))
             c.flags |= 4;
@@ -101,48 +108,61 @@ std::FILE* openFile(const char* path) {
 
 int readBlock(void* user, unsigned long offset, unsigned char* out, unsigned long count) {
     auto* doc = static_cast<Document*>(user);
+    // A tolerant parser may recover from a failed read and return partial
+    // content. Keep the first error visible to the owner until close.
+    if (doc->inputFailed) return 0;
+    doc->inputFailed = true;
     if (offset > doc->access.length || count > doc->access.length - offset) return 0;
 #if defined(_WIN32)
     if (_fseeki64(doc->file, offset, SEEK_SET) != 0) return 0;
 #else
     if (fseeko(doc->file, static_cast<off_t>(offset), SEEK_SET) != 0) return 0;
 #endif
-    return std::fread(out, 1, count, doc->file) == count;
+    if (count && std::fread(out, 1, count, doc->file) != count) return 0;
+    doc->inputFailed = false;
+    return 1;
 }
 
 thread_local int32_t openError;
+
+// Only loader calls need the process-wide gate. Input copies, OS file operations
+// and allocation proceed independently on each document's owner thread.
+Document* load(std::unique_ptr<Document> doc, size_t size, const char* password, int64_t length) {
+    const std::string pass(length ? password : "", static_cast<size_t>(length));
+    const char* key = pass.empty() ? nullptr : pass.c_str();
+    std::lock_guard<std::mutex> lock(gate);
+    openError = -1;
+    if (!api.ensure(openError)) return nullptr;
+    doc->handle = doc->file
+        ? api.FPDF_LoadCustomDocument(&doc->access, key)
+        : api.FPDF_LoadMemDocument64(doc->input.get(), size, key);
+    if (doc->inputFailed) {
+        openError = -6;
+        return nullptr;
+    }
+    if (!doc->handle) {
+        openError = static_cast<int32_t>(api.FPDF_GetLastError());
+        return nullptr;
+    }
+    return doc.release();
+}
 }
 
 extern "C" {
 Document* scoop_pdf_open(const void* data, int64_t size, const char* password, int64_t length) {
-    std::lock_guard<std::mutex> lock(gate);
-    openError = -1;
+    openError = -2;
     try {
-        if (!api.ensure(openError)) return nullptr;
-        openError = -2;
         auto doc = std::make_unique<Document>();
         doc->input.reset(new unsigned char[static_cast<size_t>(size)]);
         std::memcpy(doc->input.get(), data, static_cast<size_t>(size));
-        const std::string pass(length ? password : "", static_cast<size_t>(length));
-        doc->handle = api.FPDF_LoadMemDocument64(
-            doc->input.get(), static_cast<size_t>(size), pass.empty() ? nullptr : pass.c_str());
-        if (!doc->handle) {
-            openError = static_cast<int32_t>(api.FPDF_GetLastError());
-            return nullptr;
-        }
-        return doc.release();
-    } catch (...) {
-        return nullptr;
-    }
+        return load(std::move(doc), static_cast<size_t>(size), password, length);
+    } catch (...) { return nullptr; }
 }
 
 Document* scoop_pdf_open_file(const char* path, int64_t limit, const char* password,
                               int64_t length) {
-    std::lock_guard<std::mutex> lock(gate);
-    openError = -1;
+    openError = 2;
     try {
-        if (!api.ensure(openError)) return nullptr;
-        openError = 2;
         auto doc = std::make_unique<Document>();
         doc->file = openFile(path);
         if (!doc->file) return nullptr;
@@ -160,23 +180,18 @@ Document* scoop_pdf_open_file(const char* path, int64_t limit, const char* passw
             return nullptr;
         }
         doc->access = {static_cast<unsigned long>(size), readBlock, doc.get()};
-        const std::string pass(length ? password : "", static_cast<size_t>(length));
-        doc->handle = api.FPDF_LoadCustomDocument(&doc->access, pass.empty() ? nullptr : pass.c_str());
-        if (!doc->handle) {
-            openError = static_cast<int32_t>(api.FPDF_GetLastError());
-            return nullptr;
-        }
-        return doc.release();
-    } catch (...) {
+        return load(std::move(doc), 0, password, length);
+    } catch (const std::bad_alloc&) {
+        openError = -2;
         return nullptr;
-    }
+    } catch (...) { return nullptr; }
 }
 
 int32_t scoop_pdf_open_error() { return openError; }
 void scoop_pdf_close(Document* doc) {
-    std::lock_guard<std::mutex> lock(gate);
     delete doc;
 }
+bool scoop_pdf_input_failed(Document* doc) { return doc->inputFailed; }
 int32_t scoop_pdf_page_count(Document* doc) {
     std::lock_guard<std::mutex> lock(gate);
     return api.FPDF_GetPageCount(doc->handle);
@@ -222,15 +237,17 @@ bool scoop_pdf_render(Document* doc, int32_t index, int32_t width, int32_t heigh
                       Matrix transform, bool annotations, int32_t stride, void* dest, int64_t size) {
     if (width <= 0 || height <= 0 || width > INT32_MAX / 4 ||
         stride < width * 4 || (stride & 3) || static_cast<int64_t>(stride) * height != size) return false;
-    std::lock_guard<std::mutex> lock(gate);
-    Page p(doc, index);
-    if (!p.page) return false;
-    Handle bitmap = api.FPDFBitmap_CreateEx(width, height, 4, dest, stride);
-    if (!bitmap) return false;
     std::memset(dest, 255, static_cast<size_t>(size));
-    const Rect clip{0, 0, static_cast<float>(width), static_cast<float>(height)};
-    api.FPDF_RenderPageBitmapWithMatrix(bitmap, p.page, &transform, &clip, annotations ? 1 : 0);
-    api.FPDFBitmap_Destroy(bitmap);
+    {
+        std::lock_guard<std::mutex> lock(gate);
+        Page p(doc, index);
+        if (!p.page) return false;
+        Handle bitmap = api.FPDFBitmap_CreateEx(width, height, 4, dest, stride);
+        if (!bitmap) return false;
+        const Rect clip{0, 0, static_cast<float>(width), static_cast<float>(height)};
+        api.FPDF_RenderPageBitmapWithMatrix(bitmap, p.page, &transform, &clip, annotations ? 1 : 0);
+        api.FPDFBitmap_Destroy(bitmap);
+    }
     auto* pixels = static_cast<uint8_t*>(dest);
     for (int y = 0; y < height; ++y) {
         auto* row = pixels + static_cast<int64_t>(stride) * y;
