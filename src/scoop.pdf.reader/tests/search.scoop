@@ -1,0 +1,104 @@
+package scoop.pdf.reader
+
+import scoop.compiler.includeBytes
+import scoop.pdf.*
+import scoop.test.*
+
+private fun sample(text: String): PdfTextPage {
+    val box = PdfBox(0.0, 0.0, 500.0, 100.0)
+    val info = PdfPageInfo(
+        PdfDocumentId(),
+        0L,
+        None,
+        None,
+        box,
+        PdfTurn.R0,
+        PdfPageSize(500.0, 100.0)
+    )
+    val codes = ArrayList<Int>()
+    for (c in text)
+        codes.add(c.code)
+    return projectText(info, codes.size, 65536L) { i ->
+        val x = i.toDouble() * 10.0
+        NativeCharacter(
+            PdfBox(x, 5.0, x + 8.0, 15.0),
+            NativeMatrix(1.0f, 0.0f, 0.0f, 1.0f, 0.0f, 0.0f),
+            codes[i],
+            4
+        )
+    }
+}
+
+@Test
+private class SearchTests {
+    @Test
+    fun literalAndDisplayRanges() {
+        openPdf(includeBytes("data/registry-text-output.pdf"))
+            .use { doc ->
+                val match = doc.search("ff")[0L]
+                assertEquals(0L, match.pageIndex)
+                assertEquals(7L, match.start)
+                assertEquals(9L, match.end)
+                assertEquals("ff", doc.copy(match.range))
+                assertEquals(1L, match.quads.size)
+                val inside = doc.search("f")[1L]
+                assertEquals("f", doc.copy(inside.range))
+                assertEquals(1L, inside.quads.size)
+                assertEquals(match.quads[0L], inside.quads[0L])
+                val page = doc.textPage(1L)
+                val accent = page.search("e")[1L]
+                assertEquals(7L, accent.start)
+                assertEquals(8L, accent.end)
+                assertEquals(10L, accent.range.end.byteOffset)
+                assertEquals("e\u0301", page.slice(accent.range))
+                assertEquals(0L, page.search("é").size)
+                assertEquals(
+                    accent.range,
+                    page.search("é", PdfSearchOptions(canonicalEquivalence = true))[0L].range
+                )
+                assertEquals(1L, doc.search("e", PdfSearchOptions(maxMatches = 1L)).size)
+                assertEquals(0L, doc.search("是Second").size)
+            }
+    }
+
+    @Test
+    fun foldingAndJoinMapping() {
+        val text = sample("Straße ﬃ Ｖ off-\nice\nhere StraßeX")
+        val folded = PdfSearchOptions(ignoreCase = true, wholeWord = true)
+        val matches = text.search("STRASSE", folded)
+        assertEquals(1L, matches.size)
+        assertEquals("Straße", text.slice(matches[0L].range))
+        assertEquals(1L, sample("ß").search("s", PdfSearchOptions(ignoreCase = true)).size)
+        assertEquals(0L, text.search("ffi V").size)
+        val compat = text.search("ffi V", PdfSearchOptions(compatibility = true))[0L]
+        assertEquals("ﬃ Ｖ", text.slice(compat.range))
+        val joined = text
+            .search(
+                "officehere",
+                PdfSearchOptions(ignoreLineBreaks = true, joinHyphenatedWords = true)
+            )
+        assertEquals(1L, joined.size)
+        assertEquals("off-\nice\nhere", text.slice(joined[0L].range))
+    }
+
+    @Test
+    fun limitsAndOverlaps() {
+        val text = sample("abababa")
+        assertEquals(2L, text.search("aba").size)
+        assertEquals(3L, text.search("aba", PdfSearchOptions(allowOverlap = true)).size)
+        assertEquals(4L, text.search("aba", PdfSearchOptions(allowOverlap = true))[2L].start)
+        assertFailsWith<IllegalArgumentException> { text.search("") }
+        assertFailsWith<IllegalArgumentException> {
+            text.search("\n", PdfSearchOptions(ignoreLineBreaks = true))
+        }
+        val cancel = PdfCancellation()
+        cancel.cancel()
+        assertFailsWith<PdfCancelledException> {
+            text.search("a", PdfSearchOptions(cancellation = Some(cancel)))
+        }
+        val failure = assertFailsWith<PdfException> {
+            text.search("aba", PdfSearchOptions(maxQuads = 5L))
+        }
+        assertEquals(PdfError.LimitExceeded, failure.kind)
+    }
+}

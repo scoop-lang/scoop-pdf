@@ -1,0 +1,188 @@
+package scoop.pdf.reader
+
+import scoop.text.TextIndex
+import scoop.text.ByteRange
+import scoop.charset.normalizeNfc
+import scoop.charset.unicodeCasefold
+
+/** Transformations apply to a temporary stream, never to copy or to the UTF-8 projection. */
+public struct PdfSearchOptions(
+    val ignoreCase: Boolean = false,
+    val wholeWord: Boolean = false,
+    val canonicalEquivalence: Boolean = false,
+    /** Expand compatibility characters (e.g. ﬃ) and compose canonically per grapheme. */
+    val compatibility: Boolean = false,
+    val ignoreLineBreaks: Boolean = false,
+    /** Remove a hyphen immediately followed by a line break from the search stream. */
+    val joinHyphenatedWords: Boolean = false,
+    val allowOverlap: Boolean = false,
+    val maxMatches: Long = 10000L,
+    val maxQuads: Long = 1000000L,
+    val cancellation: PdfCancellation? = None
+)
+
+/** Source byte interval [start, end) and the grapheme-aligned range used for display. */
+public struct PdfMatch(
+    val pageIndex: Long,
+    val start: Long,
+    val end: Long,
+    val range: PdfRange,
+    val quads: Array<PdfQuad>
+)
+
+private const val QUERY_LIMIT: Long = 65536L
+
+private fun fold(value: String, options: PdfSearchOptions): String {
+    val expanded = if (options.compatibility) compatibilityExpansion(value) else value
+    val compose = options.compatibility || options.canonicalEquivalence
+    val normalized = if (compose) normalizeNfc(expanded) else expanded
+    if (!options.ignoreCase) return normalized
+    val folded = unicodeCasefold(normalized)
+    return if (compose) normalizeNfc(folded) else folded
+}
+
+// Preserve the scalar's exact byte provenance in the literal path. Composition,
+// when requested, associates every output scalar with its entire source grapheme.
+private fun visit(
+    index: TextIndex,
+    options: PdfSearchOptions,
+    emit: (Int, Long, Long) -> Boolean
+) {
+    val compose = options.compatibility || options.canonicalEquivalence
+    val join = options.joinHyphenatedWords
+    val bytes = if (join) index.text.toByteArray() else []
+    var offset = 0L
+    var group = 0L
+    var sequence = 0L
+    var ignoredUntil = 0L
+    for (ch in index.text) {
+        if (sequence % 256L == 0L) checkCancellation(options.cancellation)
+        sequence += 1L
+        val start = offset
+        offset += scalarSize(ch.code)
+        if (compose) {
+            if (start != index.graphemes[group]) continue
+            group += 1L
+        }
+        val end = if (compose) index.graphemes[group] else offset
+        if (start < ignoredUntil) continue
+        if (ch.code == 10 && options.ignoreLineBreaks) continue
+        if (join &&
+            (ch.code == 45 || ch.code == 0x2010 || ch.code == 0x00ad) &&
+            end <
+            bytes.size &&
+            bytes[end].toInt() ==
+            10
+        ) {
+            ignoredUntil = end + 1L
+            continue
+        }
+        if (!compose && !options.ignoreCase) {
+            if (!emit(ch.code, start, end)) return
+        } else if (ch.code < 128 && end == start + 1L) {
+            val lower = options.ignoreCase && ch.code >= 65 && ch.code <= 90
+            if (!emit(if (lower) ch.code + 32 else ch.code, start, end)) return
+        } else {
+            checkLimits(end - start <= QUERY_LIMIT, "PDF normalization unit exceeds byte limit")
+            val value = if (compose) index.slice(ByteRange(start, end)) else ch.toString()
+            for (part in fold(value, options)) {
+                if (!emit(part.code, start, end)) return
+            }
+        }
+    }
+    checkCancellation(options.cancellation)
+}
+
+private fun prefixLengths(query: Array<Int>): MutableArray<Long> {
+    val table = MutableArray<Long>(query.size) { _ -> 0L }
+    var n = 0L
+    for (i in 1L..<query.size) {
+        while (n > 0L && query[i] != query[n])
+            n = table[n - 1L]
+        if (query[i] == query[n]) n += 1L
+        table[i] = n
+    }
+    return table
+}
+
+internal fun boundaryIndex(edges: Array<Long>, target: Long): Long {
+    var low = 0L
+    var high = edges.size
+    while (low < high) {
+        val mid = low + (high - low) / 2L
+        if (edges[mid] < target) low = mid + 1L else high = mid
+    }
+    return low
+}
+
+private fun isWordEdge(index: TextIndex, offset: Long): Boolean = index
+    .words[boundaryIndex(index.words, offset)] ==
+    offset
+
+private fun prepare(query: String, options: PdfSearchOptions): Array<Int> {
+    checkCancellation(options.cancellation)
+    if (query.byteLength == 0L || options.maxMatches <= 0L || options.maxQuads < 0L)
+        invalid("empty PDF search query or invalid search limit")
+    checkLimits(query.byteLength <= QUERY_LIMIT, "PDF query exceeds byte limit")
+    val pattern = ArrayList<Int>()
+    visit(TextIndex(query), options) { code, _, _ ->
+        checkLimits(pattern.size < QUERY_LIMIT, "expanded PDF query exceeds limit")
+        pattern.add(code)
+        true
+    }
+    if (pattern.size == 0L) invalid("empty PDF search query after normalization")
+    return pattern.toArray()
+}
+
+// A compiled KMP pattern is reused across pages. The ring remembers each scalar's
+// source start for the last pattern-length window, including full fold expansions.
+internal class Search(query: String, val options: PdfSearchOptions) {
+    private val pattern = prepare(query, options)
+    private val prefix = prefixLengths(pattern)
+    private val origins = MutableArray<Long>(pattern.size) { _ -> 0L }
+    private val matches = ArrayList<PdfMatch>()
+    private var remaining = options.maxQuads
+    private var write = 0L
+    private var length = 0L
+    private var previousStart = -1L
+    private var previousEnd = -1L
+
+    fun scan(page: PdfTextPage): Boolean {
+        write = 0L
+        length = 0L
+        previousStart = -1L
+        previousEnd = -1L
+        visit(page.index, options) { code, start, end ->
+            origins[write] = start
+            write = (write + 1L) % pattern.size
+            while (length > 0L && pattern[length] != code)
+                length = prefix[length - 1L]
+            if (pattern[length] == code) length += 1L
+            if (length == pattern.size) {
+                val accepted = accept(page, origins[write], end)
+                length = if (accepted && !options.allowOverlap) 0L else prefix[length - 1L]
+            }
+            matches.size < options.maxMatches
+        }
+        return matches.size < options.maxMatches
+    }
+
+    private fun accept(page: PdfTextPage, start: Long, end: Long): Boolean {
+        if (start == previousStart && end == previousEnd) return false
+        if (!options.allowOverlap && start < previousEnd) return false
+        if (options.wholeWord && (!isWordEdge(page.index, start) || !isWordEdge(page.index, end)))
+            return false
+        val range = page.displayRange(start, end)
+        val quads = page.visibleQuads(range, remaining)
+        remaining -= quads.size
+        matches.add(PdfMatch(page.pageIndex, start, end, range, quads))
+        previousStart = start
+        previousEnd = end
+        return true
+    }
+
+    fun results(): Array<PdfMatch> {
+        checkCancellation(options.cancellation)
+        return matches.toArray()
+    }
+}

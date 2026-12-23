@@ -1,0 +1,134 @@
+package scoop.pdf.reader
+
+import scoop.text.Position
+import scoop.text.Affinity
+import scoop.math.abs
+
+/** Logical commands work without geometry. Physical commands use unzoomed page coordinates. */
+public enum PdfMovement {
+    PreviousGrapheme, NextGrapheme, PreviousWord, NextWord,
+    LineStart, LineEnd, PageStart, PageEnd, Left, Right, Up, Down
+}
+
+/** Source order ignores affinity. The view keeps its own anchor and focus. */
+public fun pdfRangeBetween(a: PdfPosition, b: PdfPosition): PdfRange {
+    if (a.documentId !== b.documentId) invalid("positions belong to different PDF documents")
+    return if (a.pageIndex <
+        b.pageIndex ||
+        (a.pageIndex == b.pageIndex && a.byteOffset <= b.byteOffset)
+    )
+        PdfRange(a, b)
+    else
+        PdfRange(b, a)
+}
+
+internal fun PdfTextFragment.edge(start: Boolean): PdfCaret = if (start != rtl)
+    PdfCaret(quad.p0, quad.p3)
+else
+    PdfCaret(quad.p1, quad.p2)
+
+private fun logical(
+    page: PdfTextPage,
+    edges: Array<Long>,
+    offset: Long,
+    forward: Boolean
+): PdfPosition? {
+    var i = boundaryIndex(edges, offset)
+    if (forward) {
+        if (i < edges.size && edges[i] == offset) i += 1L
+        if (i == edges.size) return None
+        val next = page.index.snap(Position(edges[i], Affinity.Downstream))
+        val end = page.position(next.offset, PdfAffinity.Upstream)
+        val row = page.lineIndex(end) ?: return Some(end)
+        if (page.lines[row].hardBreak && page.lines[row].end == next.offset)
+            return Some(page.position(next.offset))
+        return Some(end)
+    }
+    if (i == 0L) return None
+    val previous = page.index.snap(Position(edges[i - 1L], Affinity.Upstream))
+    return Some(page.position(previous.offset))
+}
+
+internal fun moveOnPage(
+    page: PdfTextPage,
+    p: PdfPosition,
+    movement: PdfMovement,
+    preferredX: Double?
+): PdfPosition? {
+    if (!(preferredX?.isFinite() ?: true)) invalid("invalid preferred PDF caret coordinate")
+    val index = page.index
+    return when (movement) {
+        case PreviousGrapheme -> logical(page, index.graphemes, p.byteOffset, false)
+        case NextGrapheme -> logical(page, index.graphemes, p.byteOffset, true)
+        case PreviousWord -> logical(page, index.words, p.byteOffset, false)
+        case NextWord -> logical(page, index.words, p.byteOffset, true)
+        case PageStart -> Some(page.position(0L))
+        case PageEnd -> Some(page.position(index.utf8Length, PdfAffinity.Upstream))
+
+        case LineStart -> {
+            val row = page.lineIndex(p) ?: return None
+            Some(page.position(page.lines[row].start))
+        }
+
+        case LineEnd -> {
+            val row = page.lineIndex(p) ?: return None
+            Some(page.position(page.lines[row].visibleEnd, PdfAffinity.Upstream))
+        }
+
+        else -> physical(page, p, movement, preferredX)
+    }
+}
+
+private fun PdfCaret.x(): Double = (start.x + end.x) * 0.5
+
+private fun PdfCaret.y(): Double = (start.y + end.y) * 0.5
+
+// Compare actual insertion edges. A missing caret (e.g. within a shared ligature)
+// never makes up a new stop. Horizontal movement stays on one projected line.
+private fun physical(
+    page: PdfTextPage,
+    p: PdfPosition,
+    movement: PdfMovement,
+    preferredX: Double?
+): PdfPosition? {
+    val current = page.lineIndex(p) ?: return None
+    val horizontal = movement == PdfMovement.Left || movement == PdfMovement.Right
+    val target = if (horizontal)
+        current
+    else if (movement == PdfMovement.Up) current - 1L else current + 1L
+    if (target < 0L || target >= page.lines.size) return None
+    val origin = page.caret(p)
+    val x = if (horizontal) origin?.x() ?: return None else preferredX ?: origin?.x() ?: return None
+    val y = origin?.y() ?: 0.0
+    val line = page.lines[target]
+    if (line.start == line.visibleEnd) return Some(page.position(line.start))
+    var best = Double.MAX_VALUE
+    var closest: PdfPosition? = None
+    for (i in page.firstEnd(line.start)..<page.fragments.size) {
+        val part = page.fragments[i]
+        if (part.lineIndex > target) break
+        if (part.lineIndex < target) continue
+        for (side in 0..1) {
+            val start = side == 0
+            val offset = if (start) part.start else part.end
+            if (horizontal && offset == p.byteOffset) continue
+            val edge = part.edge(start)
+            val dx = edge.x() - x
+            if (movement == PdfMovement.Left && dx >= 0.0) continue
+            if (movement == PdfMovement.Right && dx <= 0.0) continue
+            val dy = edge.y() - y
+            val distance = if (horizontal) dx * dx + dy * dy else abs(dx)
+            if (distance < best) {
+                best = distance
+                closest = Some(
+                    page
+                        .position(
+                            offset,
+                            if (start) PdfAffinity.Downstream else PdfAffinity.Upstream
+                        )
+                )
+            }
+        }
+    }
+    return closest
+}

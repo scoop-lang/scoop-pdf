@@ -1,0 +1,18 @@
+package scoop.pdf.reader
+
+/** A one-shot, thread-safe cancellation request. It never closes the document. */
+public class PdfCancellation public constructor() {
+    private val requested = AtomicBoolean(false)
+    public val isCancelled: Boolean get() = requested.load(MemoryOrder.Acquire)
+    public fun cancel() {
+        requested.store(true, MemoryOrder.Release)
+    }
+}
+
+/** Cancellation is distinct from a malformed document or failed backend. */
+public class PdfCancelledException internal constructor() :
+    Exception(Some("PDF operation cancelled"))
+
+internal fun checkCancellation(token: PdfCancellation?) {
+    if (token?.isCancelled ?: false) throw PdfCancelledException()
+}

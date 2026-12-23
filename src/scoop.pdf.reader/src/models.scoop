@@ -28,10 +28,14 @@ public struct PdfOpenOptions(
     val password: String? = None,
     val limits: PdfReadLimits = PdfReadLimits(),
     /** An optional host policy. It may restrict, never expand, the file's permissions. */
-    val permissions: PdfPermissions? = None
+    val permissions: PdfPermissions? = None,
+    val cancellation: PdfCancellation? = None
 )
 
-public struct PdfCopyOptions(val pageSeparator: String = "\n")
+public struct PdfCopyOptions(
+    val pageSeparator: String = "\n",
+    val cancellation: PdfCancellation? = None
+)
 
 /** Clockwise quarter turns. The page's intrinsic turn is already included in its size. */
 public enum PdfTurn {
@@ -62,7 +66,10 @@ public struct PdfRenderRequest(
     val pixelsPerUnit: Double,
     val turn: PdfTurn = PdfTurn.R0,
     val region: PdfPixelRect? = None,
-    val annotations: Boolean = false
+    val annotations: Boolean = false,
+    /** Optional stride of the actual output buffer. Must be a multiple of four bytes. */
+    val rowBytes: Long? = None,
+    val cancellation: PdfCancellation? = None
 )
 
 /** Independent opaque BGRA8 rows, top to bottom. */
@@ -114,8 +121,19 @@ public struct PdfRange(val start: PdfPosition, val end: PdfPosition)
 
 public struct PdfCaret(val start: PdfPoint, val end: PdfPoint)
 
+public enum PdfDirection {
+    Unknown, LeftToRight, RightToLeft
+}
+
 /** Page-relative byte offsets. End includes a terminating newline if present. */
-public struct PdfTextLine(val start: Long, val end: Long, val visibleEnd: Long)
+public struct PdfTextLine(
+    val start: Long,
+    val end: Long,
+    val visibleEnd: Long,
+    val direction: PdfDirection = PdfDirection.Unknown
+) {
+    public val hardBreak: Boolean get() = visibleEnd < end
+}
 
 public struct PdfTextFragment(
     val start: Long,
@@ -123,7 +141,8 @@ public struct PdfTextFragment(
     val lineIndex: Long,
     val quad: PdfQuad,
     val rtl: Boolean,
-    val approximate: Boolean
+    val approximate: Boolean,
+    val origin: PdfPoint? = None
 )
 
 /** Native record to projected UTF-8 bytes. CR and LF may cover the same output range. */
@@ -133,5 +152,7 @@ public struct PdfCharacter(
     val end: Long,
     val generated: Boolean,
     val mappingError: Boolean,
-    val quad: PdfQuad?
+    val quad: PdfQuad?,
+    val origin: PdfPoint? = None,
+    val direction: PdfDirection = PdfDirection.Unknown
 )

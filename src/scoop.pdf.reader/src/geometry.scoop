@@ -2,6 +2,7 @@ package scoop.pdf.reader
 
 import scoop.pdf.*
 import scoop.math.ceil
+import scoop.math.min
 
 internal fun invalid(message: String): Nothing = throw IllegalArgumentException(Some(message))
 
@@ -23,22 +24,28 @@ internal fun PdfBox.valid(): Boolean = left.isFinite() &&
 /** Convert PDF user coordinates into the intrinsic page's top-left coordinate system. */
 public fun PdfPageInfo.pagePoint(x: Double, y: Double): PdfPoint {
     if (!x.isFinite() || !y.isFinite()) invalid("PDF point must be finite")
+    if (!effectiveBox.valid()) invalid("invalid PDF page box")
+    size.validate()
     val box = effectiveBox
     val u = (x - box.left) / (box.right - box.left)
     val v = (box.top - y) / (box.top - box.bottom)
     val w = size.width
     val h = size.height
-    return when (intrinsicRotation) {
-        case R0 -> PdfPoint(u * w, v * h)
-        case R90 -> PdfPoint((1.0 - v) * w, u * h)
-        case R180 -> PdfPoint((1.0 - u) * w, (1.0 - v) * h)
-        case R270 -> PdfPoint(v * w, (1.0 - u) * h)
-    }
+    return checkPoint(
+        when (intrinsicRotation) {
+            case R0 -> PdfPoint(u * w, v * h)
+            case R90 -> PdfPoint((1.0 - v) * w, u * h)
+            case R180 -> PdfPoint((1.0 - u) * w, (1.0 - v) * h)
+            case R270 -> PdfPoint(v * w, (1.0 - u) * h)
+        }
+    )
 }
 
 /** Inverse of pagePoint. User rotations in a viewer are separate. */
 public fun PdfPageInfo.userPoint(point: PdfPoint): PdfPoint {
     if (!point.x.isFinite() || !point.y.isFinite()) invalid("PDF point must be finite")
+    if (!effectiveBox.valid()) invalid("invalid PDF page box")
+    size.validate()
     val x = point.x / size.width
     val y = point.y / size.height
     val uv = when (intrinsicRotation) {
@@ -48,9 +55,11 @@ public fun PdfPageInfo.userPoint(point: PdfPoint): PdfPoint {
         case R270 -> PdfPoint(1.0 - y, x)
     }
     val box = effectiveBox
-    return PdfPoint(
-        box.left + uv.x * (box.right - box.left),
-        box.top - uv.y * (box.top - box.bottom)
+    return checkPoint(
+        PdfPoint(
+            box.left + uv.x * (box.right - box.left),
+            box.top - uv.y * (box.top - box.bottom)
+        )
     )
 }
 
@@ -99,56 +108,151 @@ public fun PdfPageInfo.pixelBounds(request: PdfRenderRequest): PdfPixelRect {
         PdfPixelRect(0, 0, w, h)
 }
 
-private fun matrix(size: PdfPageSize, request: PdfRenderRequest, r: PdfPixelRect): NativeMatrix {
-    val s = request.pixelsPerUnit
-    val f = s.toFloat()
-    val x = r.x.toFloat()
-    val y = r.y.toFloat()
-    val w = size.width * s
-    val h = size.height * s
-    return when (request.turn) {
-        case R0 -> NativeMatrix(f, 0.0f, 0.0f, f, -x, -y)
-        case R90 -> NativeMatrix(0.0f, f, -f, 0.0f, (h - r.x.toDouble()).toFloat(), -y)
-        case R180 ->
-            NativeMatrix(
-                -f,
-                0.0f,
-                0.0f,
-                -f,
-                (w - r.x.toDouble()).toFloat(),
-                (h - r.y.toDouble()).toFloat()
-            )
-        case R270 -> NativeMatrix(0.0f, -f, f, 0.0f, -x, (w - r.y.toDouble()).toFloat())
+/** One placement for page-to-viewport and page-to-pixel conversion.
+ * origin is the top left of the already turned page. Scale excludes the file's intrinsic turn.
+ */
+public class PdfPageTransform internal constructor(
+    public val size: PdfPageSize,
+    public val scale: Double,
+    public val turn: PdfTurn,
+    public val origin: PdfPoint
+) {
+    public val width: Double
+        get() = (if (turn == PdfTurn.R90 || turn == PdfTurn.R270) size.height else size.width) *
+            scale
+    public val height: Double
+        get() = (if (turn == PdfTurn.R90 || turn == PdfTurn.R270) size.width else size.height) *
+            scale
+
+    public fun map(point: PdfPoint): PdfPoint {
+        checkPoint(point)
+        val local = when (turn) {
+            case R0 -> point
+            case R90 -> PdfPoint(size.height - point.y, point.x)
+            case R180 -> PdfPoint(size.width - point.x, size.height - point.y)
+            case R270 -> PdfPoint(point.y, size.width - point.x)
+        }
+        return checkPoint(PdfPoint(local.x * scale + origin.x, local.y * scale + origin.y))
     }
+    public fun inverse(point: PdfPoint): PdfPoint {
+        checkPoint(point)
+        val x = (point.x - origin.x) / scale
+        val y = (point.y - origin.y) / scale
+        return checkPoint(
+            when (turn) {
+                case R0 -> PdfPoint(x, y)
+                case R90 -> PdfPoint(y, size.height - x)
+                case R180 -> PdfPoint(size.width - x, size.height - y)
+                case R270 -> PdfPoint(size.width - y, x)
+            }
+        )
+    }
+    public fun map(quad: PdfQuad): PdfQuad = PdfQuad(
+        map(quad.p0),
+        map(quad.p1),
+        map(quad.p2),
+        map(quad.p3)
+    )
+
+    internal fun nativeMatrix(): NativeMatrix {
+        val f = scale.toFloat()
+        val anchor = map(PdfPoint(0.0, 0.0))
+        val e = anchor.x.toFloat()
+        val t = anchor.y.toFloat()
+        return when (turn) {
+            case R0 -> NativeMatrix(f, 0.0f, 0.0f, f, e, t)
+            case R90 -> NativeMatrix(0.0f, f, -f, 0.0f, e, t)
+            case R180 -> NativeMatrix(-f, 0.0f, 0.0f, -f, e, t)
+            case R270 -> NativeMatrix(0.0f, -f, f, 0.0f, e, t)
+        }
+    }
+}
+
+private fun checkPoint(p: PdfPoint): PdfPoint {
+    if (!p.x.isFinite() || !p.y.isFinite()) invalid("invalid PDF point")
+    return p
+}
+
+public fun PdfPageInfo.placement(
+    scale: Double,
+    turn: PdfTurn = PdfTurn.R0,
+    origin: PdfPoint = PdfPoint(0.0, 0.0)
+): PdfPageTransform {
+    size.validate()
+    if (!scale.isFinite() || scale <= 0.0) invalid("invalid PDF scale")
+    val transform = PdfPageTransform(size, scale, turn, checkPoint(origin))
+    if (!transform.width.isFinite() ||
+        !transform.height.isFinite() ||
+        transform.width <=
+        0.0 ||
+        transform.height <=
+        0.0
+    )
+        invalid("invalid PDF page transform")
+    return transform
+}
+
+/** core uses full-page pixels. source is the core relative to the expanded raster. */
+public struct PdfTile(val core: PdfPixelRect, val source: PdfPixelRect, val raster: PdfRaster)
+
+internal struct TileRegion(val core: PdfPixelRect, val buffer: PdfPixelRect) {
+    fun source(): PdfPixelRect = PdfPixelRect(
+        core.x - buffer.x,
+        core.y - buffer.y,
+        core.width,
+        core.height
+    )
+}
+
+internal fun PdfPageInfo.tileRegion(request: PdfRenderRequest, outset: Int): TileRegion {
+    if (outset < 0) invalid("negative PDF tile outset")
+    val full = pixelBounds(request)
+    val core = request.region ?: full
+    if (core.x <
+        0 ||
+        core.y <
+        0 ||
+        core.width <=
+        0 ||
+        core.height <=
+        0 ||
+        core.x >
+        full.width -
+        core.width ||
+        core.y >
+        full.height -
+        core.height
+    )
+        invalid("PDF tile outside page")
+    if (outset == 0) return TileRegion(core, core)
+    val left = min(outset, core.x)
+    val top = min(outset, core.y)
+    val right = min(outset, full.width - core.x - core.width)
+    val bottom = min(outset, full.height - core.y - core.height)
+    return TileRegion(
+        core,
+        PdfPixelRect(
+            core.x - left,
+            core.y - top,
+            core.width + left + right,
+            core.height + top + bottom
+        )
+    )
 }
 
 internal fun rasterize(
     doc: Ptr<Unit>,
     info: PdfPageInfo,
     request: PdfRenderRequest,
-    limits: PdfReadLimits
+    limits: PdfReadLimits,
+    r: PdfPixelRect
 ): PdfRaster {
-    val full = info.pixelBounds(request)
-    val r = request.region ?: full
-    if (r.x <
-        0 ||
-        r.y <
-        0 ||
-        r.width <=
-        0 ||
-        r.height <=
-        0 ||
-        r.x >
-        full.width -
-        r.width ||
-        r.y >
-        full.height -
-        r.height
-    )
-        invalid("PDF tile outside page")
+    checkCancellation(request.cancellation)
     val width = r.width.toLong()
     val height = r.height.toLong()
-    val stride = width * 4L
+    val stride = request.rowBytes ?: width * 4L
+    if (stride < width * 4L || stride % 4L != 0L || stride > Int.MAX_VALUE.toLong())
+        invalid("invalid PDF bitmap stride")
     checkLimits(
         height <=
             limits.maxPixels /
@@ -161,7 +265,9 @@ internal fun rasterize(
             stride,
         "PDF raster exceeds limits"
     )
-    val transform = matrix(info.size, request, r)
+    val transform = info
+        .placement(request.pixelsPerUnit, request.turn, PdfPoint(-r.x.toDouble(), -r.y.toDouble()))
+        .nativeMatrix()
     val result = MutableArray<Byte>(height * stride) { _ -> 0.toByte() }
     @Unsafe {
         result
@@ -174,6 +280,7 @@ internal fun rasterize(
                         r.height,
                         transform,
                         request.annotations,
+                        stride.toInt(),
                         data,
                         count
                     )
@@ -186,5 +293,6 @@ internal fun rasterize(
                 }
             }
     }
+    checkCancellation(request.cancellation)
     return PdfRaster(info.documentId, info.index, r, stride, result.toArray())
 }

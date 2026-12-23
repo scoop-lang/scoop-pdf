@@ -25,6 +25,11 @@
 
 namespace {
 using Handle = void*;
+struct FileAccess {
+    unsigned long length;
+    int (*read)(void*, unsigned long, unsigned char*, unsigned long);
+    void* user;
+};
 struct Matrix { float a, b, c, d, e, f; };
 struct Rect { float left, top, right, bottom; };
 static_assert(sizeof(void*) == 8, "Reader supports 64-bit desktop targets");
@@ -95,6 +100,7 @@ void unload(Library lib) { dlclose(lib); }
     F(void, FPDF_InitLibrary, ()) \
     F(void, FPDF_DestroyLibrary, ()) \
     F(Handle, FPDF_LoadMemDocument64, (const void*, size_t, const char*)) \
+    F(Handle, FPDF_LoadCustomDocument, (FileAccess*, const char*)) \
     F(void, FPDF_CloseDocument, (Handle)) \
     F(unsigned long, FPDF_GetLastError, ()) \
     F(int, FPDF_GetPageCount, (Handle)) \

@@ -1,0 +1,34 @@
+package scoop.pdf.reader
+
+import scoop.compiler.includeBytes
+
+// Unicode 18.0.0 lookup. See tools/compatibility.py and data/LICENSE.
+private const val table: Array<Byte> = includeBytes("data/compatibility.bin")
+
+private fun u16(at: Long): Int = (table[at].toInt() and 255) +
+    (table[at + 1L].toInt() and 255) *
+    256
+
+private fun u32(at: Long): Int = u16(at) + u16(at + 2L) * 65536
+
+internal fun compatibilityExpansion(text: String): String {
+    val out = StringBuilder()
+    val records = u32(0L).toLong()
+    for (ch in text) {
+        var low = 0L
+        var high = records / 8L
+        while (low < high) {
+            val mid = low + (high - low) / 2L
+            if (u32(4L + mid * 8L) < ch.code) low = mid + 1L else high = mid
+        }
+        val row = 4L + low * 8L
+        if (low * 8L == records || u32(row) != ch.code) {
+            out.append(ch)
+        } else {
+            val offset = 4L + records + u16(row + 4L).toLong()
+            val length = u16(row + 6L).toLong()
+            out.append(String.fromUtf8(Array<Byte>(length) { i -> table[offset + i] }))
+        }
+    }
+    return out.toString()
+}

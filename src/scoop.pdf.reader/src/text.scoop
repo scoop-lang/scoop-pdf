@@ -79,12 +79,15 @@ private fun edgeDistance(p: PdfPoint, a: PdfPoint, b: PdfPoint): Double {
 
 private class Hit(val parts: Array<PdfTextFragment>, val point: PdfPoint, val strict: Boolean) {
     private var best = if (strict) 0.0 else Double.MAX_VALUE
+    private var baseline = Double.MAX_VALUE
     var index = -1L
     var end = false
 
     fun scan(span: Span) {
         val lower = span.distance(point)
-        if (lower > best || (lower == best && index >= 0L && span.first >= index)) return
+        if (lower > best || (lower == best && baseline == 0.0 && index >= 0L && span.first >= index)
+        )
+            return
         when (span.a) {
             case Some(val first) -> {
                 val second = span.b!!
@@ -100,7 +103,7 @@ private class Hit(val parts: Array<PdfTextFragment>, val point: PdfPoint, val st
             case None -> {
                 for (i in span.first..<span.end) {
                     test(i)
-                    if (best == 0.0 && index >= 0L && i >= index) break
+                    if (best == 0.0 && baseline == 0.0 && index >= 0L && i >= index) break
                 }
             }
         }
@@ -134,7 +137,17 @@ private class Hit(val parts: Array<PdfTextFragment>, val point: PdfPoint, val st
                 min(edgeDistance(point, q.p0, q.p1), edgeDistance(point, q.p1, q.p2)),
                 min(edgeDistance(point, q.p2, q.p3), edgeDistance(point, q.p3, q.p0))
             )
-        if (d < best || (d == best && (index < 0L || i < index))) {
+        if (d > best) return
+        val origin = parts[i].origin
+        val distance = if (origin == None)
+            Double.MAX_VALUE
+        else {
+            val p = origin!!
+            val crossOffset = (point.x - p.x) * y - (point.y - p.y) * x
+            crossOffset * crossOffset / (x * x + y * y)
+        }
+        if (d < best || index < 0L || distance < baseline || (distance == baseline && i < index)) {
+            baseline = distance
             index = i
             best = d
             end = (inlineValue >= 0.5) != parts[i].rtl
@@ -154,7 +167,7 @@ public class PdfTextPage internal constructor(
 ) {
     public val text: String get() = index.text
     private val spans = bounds(fragments, 0L, fragments.size)
-    private fun firstEnd(offset: Long): Long {
+    internal fun firstEnd(offset: Long): Long {
         var low = 0L
         var high = fragments.size
         while (low < high) {
@@ -193,7 +206,11 @@ public class PdfTextPage internal constructor(
         )
     }
 
-    internal fun clippedText(range: PdfRange): String = index.slice(intersection(range))
+    internal fun clippedText(range: PdfRange, remaining: Long = Long.MAX_VALUE): String {
+        val bytes = intersection(range)
+        checkLimits(bytes.end - bytes.start <= remaining, "PDF copy exceeds limit")
+        return index.slice(bytes)
+    }
 
     /** Slice this page. Use PdfDocument.copy for ranges crossing a page boundary. */
     public fun slice(range: PdfRange): String {
@@ -208,15 +225,23 @@ public class PdfTextPage internal constructor(
         val bytes = when (unit) {
             case Grapheme -> index.graphemeAt(origin)
             case Word -> index.wordAt(origin)
-            case Line -> lineAt(position)
+
+            case Line -> {
+                val row = lines[lineIndex(position) ?: return None]
+                Some(ByteRange(row.start, row.end))
+            }
         } ?:
             return None
-        val start = index.snap(Position(bytes.start, Affinity.Upstream)).offset
-        val end = index.snap(Position(bytes.end, Affinity.Downstream)).offset
-        return Some(PdfRange(this.position(start), this.position(end, PdfAffinity.Upstream)))
+        return Some(displayRange(bytes.start, bytes.end))
     }
 
-    private fun lineAt(p: PdfPosition): ByteRange? {
+    internal fun displayRange(first: Long, last: Long): PdfRange {
+        val start = index.snap(Position(first, Affinity.Upstream)).offset
+        val end = index.snap(Position(last, Affinity.Downstream)).offset
+        return PdfRange(this.position(start), this.position(end, PdfAffinity.Upstream))
+    }
+
+    internal fun lineIndex(p: PdfPosition): Long? {
         if (lines.size == 0L) return None
         var low = 0L
         var high = lines.size - 1L
@@ -228,38 +253,104 @@ public class PdfTextPage internal constructor(
             else
                 high = mid
         }
-        return Some(ByteRange(lines[low].start, lines[low].end))
+        return Some(low)
+    }
+
+    /** Return None when no valid stop exists on this page. */
+    public fun move(
+        position: PdfPosition,
+        movement: PdfMovement,
+        preferredX: Double? = None
+    ): PdfPosition? {
+        validate(position)
+        return moveOnPage(this, position, movement, preferredX)
+    }
+
+    /** Include every original record, including both halves of a merged scalar. */
+    public fun sourceRecords(range: PdfRange): Array<PdfCharacter> {
+        val selected = intersection(range)
+        if (selected.start == selected.end) return []
+        var low = 0L
+        var high = characters.size
+        while (low < high) {
+            val mid = low + (high - low) / 2L
+            if (characters[mid].end <= selected.start) low = mid + 1L else high = mid
+        }
+        var last = low
+        while (last < characters.size && characters[last].start < selected.end)
+            last += 1L
+        val first = low
+        return Array<PdfCharacter>(last - first) { i -> characters[first + i] }
+    }
+
+    public fun rangeForCharacter(nativeIndex: Long): PdfRange {
+        if (nativeIndex < 0L || nativeIndex >= characters.size) invalid("invalid PDF source index")
+        val source = characters[nativeIndex]
+        return displayRange(source.start, source.end)
+    }
+
+    /** Mapping issues retain the native record and the exact source interval. */
+    public val diagnostics: Array<PdfCharacter>
+        get() {
+            if (status != PdfTextStatus.Partial) return []
+            val issues = ArrayList<PdfCharacter>()
+            for (source in characters) {
+                if (source.mappingError) issues.add(source)
+            }
+            return issues.toArray()
+        }
+
+    public fun search(query: String, options: PdfSearchOptions = PdfSearchOptions()): Array<
+        PdfMatch
+    > {
+        val search = Search(query, options)
+        search.scan(this)
+        return search.results()
     }
 
     /** Highlight visible source contours only once for a shared glyph such as ffi. */
-    public fun quads(range: PdfRange): Array<PdfQuad> {
+    public fun quads(range: PdfRange): Array<PdfQuad> = visibleQuads(range, Long.MAX_VALUE)
+
+    internal fun visibleQuads(range: PdfRange, limit: Long): Array<PdfQuad> {
         val selected = intersection(range)
         if (selected.start == selected.end) return []
         val output = ArrayList<PdfQuad>()
         for (i in firstEnd(selected.start)..<fragments.size) {
             val piece = fragments[i]
             if (piece.start >= selected.end) break
-            if (piece.end > selected.start) output.add(piece.quad)
+            if (piece.end > selected.start) {
+                checkLimits(output.size < limit, "PDF highlights exceed search limit")
+                output.add(piece.quad)
+            }
         }
         return output.toArray()
     }
 
     /** No invented internal stops for shared ligature bounds. */
     public fun caret(position: PdfPosition): PdfCaret? {
+        val edges = carets(position)
+        return if (edges.size == 0L) None else Some(edges[0L])
+    }
+
+    /** A second stop is meaningful at a direction change or a soft line boundary. */
+    public fun carets(position: PdfPosition): Array<PdfCaret> {
         validate(position)
-        var fallback: PdfCaret? = None
+        var before: PdfTextFragment? = None
+        var after: PdfTextFragment? = None
         for (i in firstEnd(position.byteOffset)..<fragments.size) {
-            val p = fragments[i]
-            if (p.start > position.byteOffset) break
-            if (p.start == position.byteOffset || p.end == position.byteOffset) {
-                val start = p.start == position.byteOffset
-                val q = p.quad
-                val edge = if (start != p.rtl) PdfCaret(q.p0, q.p3) else PdfCaret(q.p1, q.p2)
-                if (start == (position.affinity == PdfAffinity.Downstream)) return Some(edge)
-                fallback = Some(edge)
-            }
+            val part = fragments[i]
+            if (part.start > position.byteOffset) break
+            if (part.end == position.byteOffset && before == None) before = Some(part)
+            if (part.start == position.byteOffset && after == None) after = Some(part)
         }
-        return fallback
+        if (before == None && after == None) return []
+        val left = before ?: return [after!!.edge(true)]
+        val right = after ?: return [left.edge(false)]
+        val preferNext = position.affinity == PdfAffinity.Downstream
+        val first = if (preferNext) right.edge(true) else left.edge(false)
+        if (left.lineIndex == right.lineIndex && left.rtl == right.rtl) return [first]
+        val other = if (preferNext) left.edge(false) else right.edge(true)
+        return if (other == first) [first] else [first, other]
     }
 
     /** Strict hits require actual geometry. Nearest is for an already captured drag. */

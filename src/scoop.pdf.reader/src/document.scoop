@@ -1,6 +1,9 @@
 package scoop.pdf.reader
 
 import scoop.pdf.*
+import scoop.collections.HashMap
+import scoop.platform.fs.Path
+import scoop.platform.fs.withNativePath
 import scoop.platform.concurrent.currentThreadId
 
 /** hasContent ignores synthetic page separators but counts any actual selected characters. */
@@ -31,6 +34,7 @@ private fun openFailure(code: Int): PdfException {
         case 3 -> PdfError.InvalidDocument
         case 4 -> PdfError.PasswordRequiredOrInvalid
         case 5 -> PdfError.Unsupported
+        case - 5 -> PdfError.LimitExceeded
         else -> PdfError.BackendFailure
     }
     val message = when (code) {
@@ -39,35 +43,63 @@ private fun openFailure(code: Int): PdfException {
         case - 2 -> "allocate private PDF input"
         case - 3 -> "SCOOP_PDFIUM_LIBRARY must name an absolute library path"
         case - 4 -> "incompatible PDFium library. Install the release from scripts/pdfium.lock.json"
+        case - 5 -> "PDF file exceeds input or file-offset limit"
         else -> "open PDF"
     }
     return PdfException(kind, message, None, Some(code.toLong()))
 }
 
 /** Open from a private copy. Only the calling thread may use or close the document. */
-public fun openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument {
+public fun openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument =
+    openSource(options) { password, length ->
+        if (bytes.size == 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF")
+        checkLimits(bytes.size <= options.limits.maxInputBytes, "PDF input exceeds limit")
+        @Unsafe {
+            return@openSource bytes
+                .withDataPointer { data, size ->
+                    @Unsafe {
+                        return@withDataPointer loadDocument(data, size, password, length)
+                    }
+                }
+        }
+    }
+
+/** Read a seekable file without loading its full byte sequence into managed memory.
+ * The document owns the file handle. The contents must not change until close.
+ */
+public fun openPdfFile(path: Path, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument =
+    openSource(options) { password, length ->
+        @Unsafe {
+            return@openSource path
+                .withNativePath { name ->
+                    @Unsafe {
+                        return@withNativePath loadFile(
+                            name,
+                            options.limits.maxInputBytes,
+                            password,
+                            length
+                        )
+                    }
+                }
+        }
+    }
+
+private fun openSource(
+    options: PdfOpenOptions,
+    load: (Ptr<UInt8>, Long) -> Ptr<Unit>?
+): PdfDocument {
+    checkCancellation(options.cancellation)
     val limits = options.limits
     checkLimits(limits)
-    if (bytes.size == 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF")
-    checkLimits(bytes.size <= limits.maxInputBytes, "PDF input exceeds limit")
     val password = options.password ?: ""
     for (ch in password) {
         if (ch.code == 0) invalid("PDF password contains NUL")
     }
     @Unsafe {
-        val pointer = bytes
-            .withDataPointer { data, size ->
-                @Unsafe {
-                    return@withDataPointer password
-                        .withUtf8Bytes { pass, count ->
-                            @Unsafe {
-                                return@withUtf8Bytes loadDocument(data, size, pass, count)
-                            }
-                        }
-                }
-            } ?:
+        val pointer = password.withUtf8Bytes { pass, count -> load(pass, count) } ?:
             throw openFailure(lastOpenError())
         try {
+            checkCancellation(options.cancellation)
             val pages = countPages(pointer).toLong()
             if (pages < 0L) throw PdfException(PdfError.InvalidDocument, "invalid PDF page count")
             checkLimits(pages <= limits.maxPages, "too many PDF pages")
@@ -102,6 +134,7 @@ public class PdfDocument internal constructor(
     public val id = PdfDocumentId()
     private val owner = currentThreadId()
     private var closed = false
+    private val pageDescriptions = HashMap<Long, PdfPageInfo>()
     public val isClosed: Boolean
         get() {
             checkOwner()
@@ -129,6 +162,7 @@ public class PdfDocument internal constructor(
         checkOwner()
         if (closed) return
         closed = true
+        pageDescriptions.clear()
         @Unsafe {
             closeDocument(pointer)
         }
@@ -171,40 +205,75 @@ public class PdfDocument internal constructor(
     public fun pageInfo(index: Long): PdfPageInfo {
         checkIndex(index)
         @Unsafe {
-            return getInfo(pointer, index.toInt()).info(id, index)
+            val existing = pageDescriptions[index]
+            when (existing) {
+                case Some(val value) -> return value
+                case None -> Unit
+            }
+            val resolved = getInfo(pointer, index.toInt()).info(id, index)
+            pageDescriptions[index] = resolved
+            return resolved
         }
     }
 
     /** Render only the requested tile, without allocating a full-page intermediate bitmap. */
-    public fun render(index: Long, request: PdfRenderRequest): PdfRaster = rasterize(
-        pointer,
-        pageInfo(index),
+    public fun render(index: Long, request: PdfRenderRequest): PdfRaster = renderTile(
+        index,
         request,
-        limits
+        0
     )
+        .raster
+
+    /** Expand the requested core in the global pixel grid. The source region excludes filter overlap. */
+    public fun renderTile(index: Long, request: PdfRenderRequest, outset: Int = 2): PdfTile {
+        checkIndex(index)
+        checkCancellation(request.cancellation)
+        val info = pageInfo(index)
+        val region = info.tileRegion(request, outset)
+        val raster = rasterize(pointer, info, request, limits, region.buffer)
+        return PdfTile(region.core, region.source(), raster)
+    }
 
     /** Extract a detached projection with original source records and page-relative geometry. */
-    public fun textPage(index: Long): PdfTextPage {
+    public fun textPage(index: Long, cancellation: PdfCancellation? = None): PdfTextPage {
         checkIndex(index)
+        checkCancellation(cancellation)
         checkText()
         val info = pageInfo(index)
         @Unsafe {
             val text = getText(pointer, index.toInt(), limits.maxCharsPerPage) ?:
                 throw PdfException(PdfError.TextFailure, "open PDF text page", Some(index))
             try {
+                checkCancellation(cancellation)
                 val count = countChars(text)
                 checkLimits(count != -2L, "too many PDF characters")
                 if (count < 0L)
                     throw PdfException(PdfError.TextFailure, "read PDF characters", Some(index))
-                return projectText(info, count, limits.maxTextBytesPerPage) { i ->
+                val page = projectText(info, count, limits.maxTextBytesPerPage) { i ->
+                    if (i % 256L == 0L) checkCancellation(cancellation)
                     @Unsafe {
                         return@projectText getChar(text, i)
                     }
                 }
+                checkCancellation(cancellation)
+                return page
             } finally {
                 releaseText(text)
             }
         }
+    }
+
+    /** Scan pages independently in document order, stopping at maxMatches. */
+    public fun search(query: String, options: PdfSearchOptions = PdfSearchOptions()): Array<
+        PdfMatch
+    > {
+        checkOpen()
+        checkText()
+        val search = Search(query, options)
+        for (i in 0L..<pageCount) {
+            if (!search.scan(textPage(i, options.cancellation))) break
+        }
+        return search.results()
     }
 
     /** Read a half-open range. Insert one separator per page transition, even across empty pages. */
@@ -230,12 +299,13 @@ public class PdfDocument internal constructor(
                 remaining -= options.pageSeparator.byteLength
                 result.append(options.pageSeparator)
             }
-            val part = textPage(i).clippedText(range)
-            checkLimits(part.byteLength <= remaining, "PDF copy exceeds limit")
+            checkCancellation(options.cancellation)
+            val part = textPage(i, options.cancellation).clippedText(range, remaining)
             remaining -= part.byteLength
             if (part.byteLength > 0L) hasContent = true
             result.append(part)
         }
+        checkCancellation(options.cancellation)
         return PdfCopiedText(result.toString(), hasContent)
     }
 }

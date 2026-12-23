@@ -1,0 +1,111 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.test.*
+
+private fun positioned(codes: Array<Int>, xs: Array<Double>, ys: Array<Double>): PdfTextPage {
+    val box = PdfBox(0.0, 0.0, 300.0, 300.0)
+    val page = PdfPageInfo(
+        PdfDocumentId(),
+        0L,
+        None,
+        None,
+        box,
+        PdfTurn.R0,
+        PdfPageSize(300.0, 300.0)
+    )
+    return projectText(page, codes.size, 4096L) { i ->
+        val x = xs[i]
+        val y = ys[i]
+        NativeCharacter(
+            PdfBox(x, y, x + 8.0, y + 10.0),
+            NativeMatrix(1.0f, 0.0f, 0.0f, 1.0f, x.toFloat(), y.toFloat()),
+            codes[i],
+            28
+        )
+    }
+}
+
+@Test
+private class NavigationTests {
+    @Test
+    fun softAndHardLines() {
+        val page = positioned(
+            [65, 66, 67, 68, 13, 10, 69],
+            [10.0, 20.0, 10.0, 20.0, 0.0, 0.0, 10.0],
+            [100.0, 100.0, 80.0, 80.0, 0.0, 0.0, 60.0]
+        )
+        assertEquals("ABCD\nE", page.text)
+        assertEquals(3L, page.lines.size)
+        assertFalse(page.lines[0L].hardBreak)
+        assertEquals(2L, page.lines[0L].end)
+        assertTrue(page.lines[1L].hardBreak)
+        val after = page.position(2L)
+        val before = page.position(2L, PdfAffinity.Upstream)
+        assertEquals(2L, page.carets(after).size)
+        assertEquals(page.carets(after)[0L], page.carets(before)[1L])
+        assertEquals(0L, page.move(before, PdfMovement.LineStart)!!.byteOffset)
+        assertEquals(2L, page.move(after, PdfMovement.LineStart)!!.byteOffset)
+        assertEquals(4L, page.move(after, PdfMovement.LineEnd)!!.byteOffset)
+        assertEquals(
+            5L,
+            page
+                .move(
+                    page.move(page.position(4L), PdfMovement.NextGrapheme)!!,
+                    PdfMovement.LineStart
+                )!!
+                .byteOffset
+        )
+        assertEquals(3L, page.move(page.position(1L), PdfMovement.Down, Some(20.0))!!.byteOffset)
+        assertEquals(1L, page.move(after, PdfMovement.Up, Some(20.0))!!.byteOffset)
+        assertEquals(3L, page.move(after, PdfMovement.Right)!!.byteOffset)
+        assertTrue(page.move(after, PdfMovement.Left) == None)
+        val newline = page.rangeForCharacter(5L)
+        assertEquals(newline, page.rangeForCharacter(4L))
+        assertEquals("\n", page.slice(newline))
+        assertEquals(2L, page.sourceRecords(newline).size)
+        assertEquals(0L, page.sourceRecords(PdfRange(before, after)).size)
+        assertFailsWith<IllegalArgumentException> { page.rangeForCharacter(7L) }
+    }
+
+    @Test
+    fun mixedDirectionAndOverlappingContours() {
+        val page = positioned(
+            [65, 0x05d0, 0x05d1, 66],
+            [10.0, 70.0, 60.0, 100.0],
+            [100.0, 100.0, 100.0, 100.0]
+        )
+        val split = page.position(1L)
+        assertEquals(2L, page.carets(split).size)
+        assertEquals(78.0, page.caret(split)!!.start.x)
+        assertEquals(18.0, page.caret(page.position(1L, PdfAffinity.Upstream))!!.start.x)
+        assertEquals(3L, page.move(split, PdfMovement.Left)!!.byteOffset)
+        assertTrue(page.hitTest(PdfPoint(50.0, 195.0)) == None)
+        val overlapping = positioned([65, 66], [0.0, 0.0], [100.0, 103.0])
+        assertEquals(1L, overlapping.hitTest(PdfPoint(1.0, 196.0))!!.byteOffset)
+        assertEquals(0L, overlapping.hitTest(PdfPoint(1.0, 199.0))!!.byteOffset)
+    }
+
+    @Test
+    fun structuredMovement() {
+        val codes = [65, 32, 0x1f469, 0x200d, 0x1f4bb, 0xD800, 10]
+        val page = positioned(
+            codes,
+            [0.0, 10.0, 20.0, 20.0, 20.0, 30.0, 40.0],
+            Array<Double>(codes.size) { _ -> 10.0 }
+        )
+        val start = page.position(2L)
+        val end = page.move(start, PdfMovement.NextGrapheme)!!
+        assertEquals("👩‍💻", page.slice(pdfRangeBetween(end, start)))
+        assertEquals(3L, page.sourceRecords(PdfRange(start, end)).size)
+        assertEquals(2L, page.move(end, PdfMovement.PreviousGrapheme)!!.byteOffset)
+        assertEquals(13L, end.byteOffset)
+        assertEquals(1L, page.diagnostics.size)
+        assertEquals(5L, page.diagnostics[0L].nativeIndex)
+        assertEquals(1L, page.move(start, PdfMovement.PreviousWord)!!.byteOffset)
+        assertEquals(13L, page.move(start, PdfMovement.NextWord)!!.byteOffset)
+        assertEquals(0L, page.move(start, PdfMovement.PageStart)!!.byteOffset)
+        assertEquals(17L, page.move(start, PdfMovement.PageEnd)!!.byteOffset)
+        assertTrue(page.move(page.position(0L), PdfMovement.PreviousGrapheme) == None)
+    }
+}

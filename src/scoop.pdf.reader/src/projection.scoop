@@ -2,8 +2,9 @@ package scoop.pdf.reader
 
 import scoop.text.*
 import scoop.math.abs
+import scoop.text.backend.unicodeBidiClass
 
-private fun scalarSize(code: Int): Long = if (code < 128)
+internal fun scalarSize(code: Int): Long = if (code < 128)
     1L
 else if (code < 2048) 2L else if (code < 65536) 3L else 4L
 
@@ -109,6 +110,20 @@ private fun contour(
     return Some(quad)
 }
 
+private fun direction(code: Int): PdfDirection = when (unicodeBidiClass(code.toChar())) {
+    case RightToLeft -> PdfDirection.RightToLeft
+    case ArabicLetter -> PdfDirection.RightToLeft
+    case LeftToRight -> PdfDirection.LeftToRight
+    case EuropeanNumber -> PdfDirection.LeftToRight
+    case ArabicNumber -> PdfDirection.LeftToRight
+    else -> PdfDirection.Unknown
+}
+
+private fun origin(info: PdfPageInfo, c: NativeCharacter): PdfPoint? {
+    if ((c.flags and 16) == 0 || !c.basis.e.isFinite() || !c.basis.f.isFinite()) return None
+    return Some(info.pagePoint(c.basis.e.toDouble(), c.basis.f.toDouble()))
+}
+
 /** One source record may have no geometry. Two records can share one logical scalar. */
 private fun record(
     info: PdfPageInfo,
@@ -116,6 +131,7 @@ private fun record(
     c: NativeCharacter,
     start: Long,
     end: Long,
+    code: Int,
     mappingError: Boolean,
     count: Long,
     read: (Long) -> NativeCharacter
@@ -125,7 +141,7 @@ private fun record(
     end,
     (c.flags and 1) != 0,
     mappingError,
-    contour(info, c, i, count, read)
+    contour(info, c, i, count, read), origin(info, c), direction(code)
 )
 
 /** Keep the UTF-8 projection in backend order. The character loop never reorders by position. */
@@ -165,10 +181,10 @@ internal fun projectText(
         checkLimits(n <= limit - offset, "PDF text exceeds byte limit")
         text.append(code.toChar())
         offset += n
-        chars.add(record(info, i, c, start, offset, error, count, read))
+        chars.add(record(info, i, c, start, offset, code, error, count, read))
         if (paired) {
             i += 1L
-            chars.add(record(info, i, read(i), start, offset, error, count, read))
+            chars.add(record(info, i, read(i), start, offset, code, error, count, read))
         }
         if (code == 10) {
             lines.add(PdfTextLine(line, offset, start))
@@ -182,7 +198,7 @@ internal fun projectText(
         PdfTextStatus.Partial
     else if (offset == 0L) PdfTextStatus.Empty else PdfTextStatus.Available
     val records = chars.toArray()
-    val rows = lines.toArray()
+    val rows = projectLines(index, lines.toArray(), records)
     return PdfTextPage(
         info.documentId,
         info.index,
@@ -194,12 +210,13 @@ internal fun projectText(
     )
 }
 
-// Fragments use the clockwise corners of the native character bounds. The baseline gesture
-// direction is inferred from neighbours. PDFium cannot recover exact oblique glyph outlines.
+// Use strong character direction when available. Neighbouring inline advances
+// break ties for neutral characters. Oblique contours remain approximations.
 private fun geometry(index: TextIndex, rows: Array<PdfTextLine>, chars: Array<PdfCharacter>): Array<
     PdfTextFragment
 > {
     val parts = ArrayList<PdfTextFragment>()
+    val directions = ArrayList<PdfDirection>()
     var line = 0L
     for (c in chars) {
         val q = c.quad ?: continue
@@ -215,10 +232,13 @@ private fun geometry(index: TextIndex, rows: Array<PdfTextLine>, chars: Array<Pd
                 continue
             }
         }
-        parts.add(PdfTextFragment(start, end, line, q, false, true))
+        parts.add(PdfTextFragment(start, end, line, q, false, true, c.origin))
+        directions.add(c.direction)
     }
     return Array<PdfTextFragment>(parts.size) { i ->
         val p = parts[i]
+        if (directions[i] != PdfDirection.Unknown)
+            return@Array p.{rtl: directions[i] == PdfDirection.RightToLeft}
         val q = p.quad
         val next = i + 1L < parts.size && parts[i + 1L].lineIndex == p.lineIndex
         val prev = i > 0L && parts[i - 1L].lineIndex == p.lineIndex

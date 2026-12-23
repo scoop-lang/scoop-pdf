@@ -1,0 +1,129 @@
+package scoop.pdf.reader
+
+import scoop.compiler.includeBytes
+import scoop.math.abs
+import scoop.pdf.*
+import scoop.platform.fs.*
+import scoop.test.*
+
+private fun fixtureBytes(): Array<Byte> = includeBytes("data/registry-text-output.pdf")
+
+@Test
+private class ResourceTests {
+    @Test
+    fun fileOwnershipAndLimits() {
+        val file = createTempFile()
+        try {
+            file.writeAllBytes(fixtureBytes())
+            val text = openPdfFile(file)
+                .use { doc ->
+                    assertEquals(2L, doc.pageCount)
+                    assertEquals(300, doc.render(0L, PdfRenderRequest(1.0)).width)
+                    assertEquals(doc.pageInfo(1L), doc.pageInfo(1L))
+                    doc.textPage(1L)
+                }
+            assertEquals("Second e\u0301", text.text)
+            val error = assertFailsWith<PdfException> {
+                openPdfFile(
+                    file,
+                    PdfOpenOptions(limits = PdfReadLimits(maxInputBytes = fixtureBytes().size - 1L))
+                )
+            }
+            assertEquals(PdfError.LimitExceeded, error.kind)
+            file.writeAllBytes([])
+            assertEquals(
+                PdfError.InvalidDocument,
+                assertFailsWith<PdfException> { openPdfFile(file) }.kind
+            )
+        } finally {
+            file.delete()
+        }
+        assertEquals(
+            PdfError.InputFailure,
+            assertFailsWith<PdfException> { openPdfFile(file) }.kind
+        )
+    }
+
+    @Test
+    fun cancelledOperationsAreReusable() {
+        val token = PdfCancellation()
+        token.cancel()
+        token.cancel()
+        val cancel = Some(token)
+        assertFailsWith<PdfCancelledException> {
+            openPdf(fixtureBytes(), PdfOpenOptions(cancellation = cancel))
+        }
+        openPdf(fixtureBytes())
+            .use { doc ->
+                val first = doc.textPage(0L)
+                val last = doc.textPage(1L)
+                val range = PdfRange(first.position(0L), last.position(0L))
+                assertFailsWith<PdfCancelledException> { doc.textPage(0L, cancel) }
+                assertFailsWith<PdfCancelledException> {
+                    doc.render(0L, PdfRenderRequest(1.0, cancellation = cancel))
+                }
+                assertFailsWith<PdfCancelledException> {
+                    doc.copy(range, PdfCopyOptions(cancellation = cancel))
+                }
+                assertEquals(first.text + "\n", doc.copy(range))
+            }
+    }
+
+    @Test
+    fun paddedTileAndFractionalScale() {
+        openPdf(fixtureBytes())
+            .use { doc ->
+                val info = doc.pageInfo(0L)
+                val viewport = PdfPoint(-23.0, 12.5)
+                val point = PdfPoint(60.0, 120.0)
+                for (turn in [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]) {
+                    val map = info.placement(1.375, turn, viewport)
+                    val display = map.map(point)
+                    val back = map.inverse(display)
+                    assertTrue(abs(back.x - point.x) < 0.00001)
+                    assertTrue(abs(back.y - point.y) < 0.00001)
+                    val x = (display.x - viewport.x).toInt()
+                    val y = (display.y - viewport.y).toInt()
+                    val core = PdfPixelRect(x - 7, y - 7, 15, 15)
+                    val req = PdfRenderRequest(1.375, turn, Some(core), rowBytes = Some(96L))
+                    val tile = doc.renderTile(0L, req, 2)
+                    assertEquals(core, tile.core)
+                    assertEquals(PdfPixelRect(2, 2, 15, 15), tile.source)
+                    val r = tile.raster
+                    assertEquals(PdfPixelRect(x - 9, y - 9, 19, 19), r.region)
+                    assertEquals(96L, r.rowBytes)
+                    assertEquals(255.toByte(), r.pixels[9L * 96L + 9L * 4L + 2L])
+                    assertEquals(0.toByte(), r.pixels[9L * 96L + 9L * 4L])
+                    for (row in 0L..<19L) {
+                        for (byte in 76L..<96L)
+                            assertEquals(0.toByte(), r.pixels[row * 96L + byte])
+                    }
+                }
+                val edge = doc
+                    .renderTile(
+                        0L,
+                        PdfRenderRequest(1.0, region = Some(PdfPixelRect(297, 178, 3, 2)))
+                    )
+                assertEquals(PdfPixelRect(295, 176, 5, 4), edge.raster.region)
+                assertEquals(PdfPixelRect(2, 2, 3, 2), edge.source)
+                assertFailsWith<IllegalArgumentException> {
+                    doc.renderTile(0L, PdfRenderRequest(1.0), -1)
+                }
+                assertFailsWith<IllegalArgumentException> {
+                    doc.render(0L, PdfRenderRequest(1.0, rowBytes = Some(5L)))
+                }
+            }
+    }
+    @Test
+    fun strideLimitsIncludePadding() {
+        val request = PdfRenderRequest(
+            1.0,
+            region = Some(PdfPixelRect(0, 0, 2, 2)),
+            rowBytes = Some(12L)
+        )
+        openPdf(fixtureBytes(), PdfOpenOptions(limits = PdfReadLimits(maxBitmapBytes = 24L)))
+            .use { doc -> assertEquals(24L, doc.render(0L, request).pixels.size) }
+        openPdf(fixtureBytes(), PdfOpenOptions(limits = PdfReadLimits(maxBitmapBytes = 23L)))
+            .use { doc -> assertFailsWith<PdfException> { doc.render(0L, request) } }
+    }
+}

@@ -34,6 +34,9 @@ internal fun loadDocument(data: Ptr<Byte>, count: Long, password: Ptr<UInt8>, le
     Unit
 >?
 
+@Extern(name = "scoop_pdf_open_file")
+internal fun loadFile(path: Ptr<Byte>, limit: Long, password: Ptr<UInt8>, length: Long): Ptr<Unit>?
+
 @Extern(name = "scoop_pdf_open_error")
 internal fun lastOpenError(): Int
 
@@ -60,6 +63,7 @@ internal fun renderPage(
     height: Int,
     matrix: NativeMatrix,
     annotations: Boolean,
+    stride: Int,
     data: Ptr<Byte>,
     size: Long
 ): Boolean

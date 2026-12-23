@@ -32,8 +32,13 @@ private fun fixture(matrix: String = "1 0 0 1", rotation: Int = 0, rtl: Boolean 
         ),
         "<< /Title <FEFF4E2DD83DDE00> >>"
     ]
+    return encodeFixture(objects, " /Info 7 0 R")
+}
+
+private fun encodeFixture(objects: Array<String>, info: String = ""): Array<Byte> {
+    val size = objects.size + 1L
     var file = "%PDF-1.4\n"
-    var xref = "xref\n0 8\n0000000000 65535 f \n"
+    var xref = f"xref\n0 ${size}\n0000000000 65535 f \n"
     for (i in 0L..<objects.size) {
         var offset = f"${file.byteLength}"
         while (offset.byteLength < 10L)
@@ -44,7 +49,7 @@ private fun fixture(matrix: String = "1 0 0 1", rotation: Int = 0, rtl: Boolean 
     return (
         file +
             xref +
-            f"trailer\n<< /Size 8 /Root 1 0 R /Info 7 0 R >>\nstartxref\n${
+            f"trailer\n<< /Size ${size} /Root 1 0 R${info} >>\nstartxref\n${
                 file.byteLength
             }\n%%EOF\n"
     )
@@ -167,6 +172,53 @@ private class GeometryTests {
                     worker.dispose()
                 }
                 assertFalse(doc.isClosed)
+            }
+    }
+}
+
+private fun threePages(empty: Boolean): Array<Byte> {
+    val page = "<< /Type /Page /Parent 2 0 R /Contents "
+    val paint = "BT /F1 16 Tf 10 20 Td "
+    return encodeFixture(
+        [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 /MediaBox [0 0 80 60] /Resources << /Font << /F1 9 0 R >> >> >>",
+            page + "6 0 R >>",
+            page + "7 0 R >>",
+            page + "8 0 R >>",
+            stream(if (empty) "" else paint + "(AB) Tj ET"),
+            stream("1 0 0 rg 0 0 80 60 re f"),
+            stream(if (empty) "" else paint + "(CD) Tj ET"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /ToUnicode 10 0 R >>",
+            stream(
+                "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange <00> <ff> endcodespacerange\n4 beginbfchar\n<41> <7532>\n<42> <4E59>\n<43> <4E19>\n<44> <4E01>\nendbfchar\nendcmap\nCMapName currentdict /CMap defineresource pop\nend\nend"
+            )
+        ]
+    )
+}
+
+@Test
+private class MultiPageTests {
+    @Test
+    fun includeEmptyPages() {
+        openPdf(threePages(false))
+            .use { doc ->
+                val a = doc.textPage(0L).position(3L)
+                val b = doc.textPage(2L).position(3L)
+                assertEquals(PdfTextStatus.Empty, doc.textPage(1L).status)
+                assertEquals(255.toByte(), doc.render(1L, PdfRenderRequest(1.0)).pixels[2L])
+                assertEquals("乙\n\n丙", doc.copy(pdfRangeBetween(b, a)))
+                assertEquals("乙\n\n丙", doc.copy(pdfRangeBetween(a, b)))
+                assertEquals("乙丙", doc.copy(PdfRange(a, b), PdfCopyOptions("")))
+                assertTrue(doc.readRange(PdfRange(a, b)).hasContent)
+                assertEquals(2L, doc.search("丁")[0L].pageIndex)
+            }
+        openPdf(threePages(true))
+            .use { doc ->
+                val range = PdfRange(doc.textPage(0L).position(0L), doc.textPage(2L).position(0L))
+                val empty = doc.readRange(range)
+                assertEquals("\n\n", empty.text)
+                assertFalse(empty.hasContent)
             }
     }
 }

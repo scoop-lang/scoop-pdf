@@ -1,0 +1,52 @@
+package scoop.pdf.reader
+
+import scoop.math.abs
+import scoop.math.max
+import scoop.text.TextIndex
+
+// Split a logical row only with parallel, separated baselines. Missing origins,
+// combining marks and uncertain cross-line advances never produce new characters.
+private fun separated(first: PdfCharacter, second: PdfCharacter): Boolean {
+    val a = first.quad ?: return false
+    val b = second.quad ?: return false
+    val p = first.origin ?: return false
+    val q = second.origin ?: return false
+    val dx = a.p1.x - a.p0.x
+    val dy = a.p1.y - a.p0.y
+    val ux = b.p1.x - b.p0.x
+    val uy = b.p1.y - b.p0.y
+    if (abs(dx * uy - dy * ux) > 0.02 * abs(dx * ux + dy * uy)) return false
+    // All projections use the same unnormalised normal. The common scale cancels.
+    val separation = abs((q.y - p.y) * dx - (q.x - p.x) * dy)
+    val h1 = abs((a.p3.y - a.p0.y) * dx - (a.p3.x - a.p0.x) * dy)
+    val h2 = abs((b.p3.y - b.p0.y) * dx - (b.p3.x - b.p0.x) * dy)
+    return h1 > 0.0 && h2 > 0.0 && separation > max(h1, h2) * 1.1
+}
+
+internal fun projectLines(
+    index: TextIndex,
+    logical: Array<PdfTextLine>,
+    records: Array<PdfCharacter>
+): Array<PdfTextLine> {
+    val result = ArrayList<PdfTextLine>()
+    var i = 0L
+    for (line in logical) {
+        var start = line.start
+        var direction = PdfDirection.Unknown
+        var previous: PdfCharacter? = None
+        while (i < records.size && records[i].start < line.end) {
+            val c = records[i]
+            i += 1L
+            if (c.start >= line.visibleEnd || !index.isGrapheme(c.start)) continue
+            if (previous != None && c.start > previous!!.start && separated(previous!!, c)) {
+                result.add(PdfTextLine(start, c.start, c.start, direction))
+                start = c.start
+                direction = PdfDirection.Unknown
+            }
+            if (direction == PdfDirection.Unknown) direction = c.direction
+            if (c.origin != None && c.quad != None) previous = Some(c)
+        }
+        result.add(PdfTextLine(start, line.end, line.visibleEnd, direction))
+    }
+    return result.toArray()
+}

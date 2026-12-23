@@ -1,18 +1,27 @@
 #include "backend.h"
-#include <cmath>
+#include <algorithm>
+#include <climits>
+#include <cstdio>
 #include <memory>
 #include <new>
 
 namespace {
 struct Document {
     std::unique_ptr<unsigned char[]> input;
+    std::FILE* file = nullptr;
+    FileAccess access{};
     Handle handle = nullptr;
-    ~Document() { if (handle) api.FPDF_CloseDocument(handle); }
+    ~Document() {
+        if (handle) api.FPDF_CloseDocument(handle);
+        if (file) std::fclose(file);
+    }
 };
 
 struct Page {
     Handle page;
     explicit Page(Document* doc, int index) : page(api.FPDF_LoadPage(doc->handle, index)) {}
+    Page(const Page&) = delete;
+    Page& operator=(const Page&) = delete;
     ~Page() { if (page) api.FPDF_ClosePage(page); }
 };
 
@@ -28,10 +37,78 @@ struct Character {
     Matrix basis;
     int32_t code, flags;
 };
+// Keep only two neighbouring batches. The bridge owns the page and text page
+// until the managed projection releases this cursor, including on cancellation.
 struct Text {
-    std::unique_ptr<Character[]> chars;
+    Page owner;
+    Handle handle;
     int64_t count = -1;
+    static constexpr int batchSize = 256;
+    struct Batch {
+        int64_t first = -1;
+        Character chars[batchSize];
+    } cache[2];
+
+    Text(Document* doc, int index) :
+        owner(doc, index), handle(owner.page ? api.FPDFText_LoadPage(owner.page) : nullptr) {}
+    ~Text() { if (handle) api.FPDFText_ClosePage(handle); }
+
+    Character read(int i) const {
+        Character c{};
+        c.code = static_cast<int32_t>(api.FPDFText_GetUnicode(handle, i));
+        if (api.FPDFText_IsGenerated(handle, i) == 1) c.flags |= 1;
+        if (api.FPDFText_HasUnicodeMapError(handle, i) == 1) c.flags |= 2;
+        auto& b = c.bounds;
+        if (api.FPDFText_GetCharBox(handle, i, &b.left, &b.right, &b.bottom, &b.top))
+            c.flags |= 4;
+        if (api.FPDFText_GetMatrix(handle, i, &c.basis)) {
+            c.flags |= 8;
+            double x, y;
+            if (api.FPDFText_GetCharOrigin(handle, i, &x, &y)) {
+                c.basis.e = static_cast<float>(x);
+                c.basis.f = static_cast<float>(y);
+                c.flags |= 16;
+            }
+        }
+        return c;
+    }
+
+    Character get(int64_t index) {
+        if (index < 0 || index >= count) return {};
+        const int64_t first = index - index % batchSize;
+        auto& batch = cache[(index / batchSize) % 2];
+        if (batch.first != first) {
+            std::lock_guard<std::mutex> lock(gate);
+            const auto end = std::min(first + batchSize, count);
+            for (int64_t i = first; i < end; ++i) batch.chars[i-first] = read(static_cast<int>(i));
+            batch.first = first;
+        }
+        return batch.chars[index - first];
+    }
 };
+
+std::FILE* openFile(const char* path) {
+#if defined(_WIN32)
+    const int n = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, nullptr, 0);
+    if (n <= 0) return nullptr;
+    std::wstring wide(static_cast<size_t>(n), 0);
+    if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, &wide[0], n)) return nullptr;
+    return _wfopen(wide.c_str(), L"rb");
+#else
+    return std::fopen(path, "rb");
+#endif
+}
+
+int readBlock(void* user, unsigned long offset, unsigned char* out, unsigned long count) {
+    auto* doc = static_cast<Document*>(user);
+    if (offset > doc->access.length || count > doc->access.length - offset) return 0;
+#if defined(_WIN32)
+    if (_fseeki64(doc->file, offset, SEEK_SET) != 0) return 0;
+#else
+    if (fseeko(doc->file, static_cast<off_t>(offset), SEEK_SET) != 0) return 0;
+#endif
+    return std::fread(out, 1, count, doc->file) == count;
+}
 
 thread_local int32_t openError;
 }
@@ -49,6 +126,42 @@ Document* scoop_pdf_open(const void* data, int64_t size, const char* password, i
         const std::string pass(length ? password : "", static_cast<size_t>(length));
         doc->handle = api.FPDF_LoadMemDocument64(
             doc->input.get(), static_cast<size_t>(size), pass.empty() ? nullptr : pass.c_str());
+        if (!doc->handle) {
+            openError = static_cast<int32_t>(api.FPDF_GetLastError());
+            return nullptr;
+        }
+        return doc.release();
+    } catch (...) {
+        return nullptr;
+    }
+}
+
+Document* scoop_pdf_open_file(const char* path, int64_t limit, const char* password,
+                              int64_t length) {
+    std::lock_guard<std::mutex> lock(gate);
+    openError = -1;
+    try {
+        if (!api.ensure(openError)) return nullptr;
+        openError = 2;
+        auto doc = std::make_unique<Document>();
+        doc->file = openFile(path);
+        if (!doc->file) return nullptr;
+#if defined(_WIN32)
+        if (_fseeki64(doc->file, 0, SEEK_END) != 0) return nullptr;
+        const int64_t size = _ftelli64(doc->file);
+#else
+        if (fseeko(doc->file, 0, SEEK_END) != 0) return nullptr;
+        const int64_t size = ftello(doc->file);
+#endif
+        if (size < 0) return nullptr;
+        if (!size) { openError = 3; return nullptr; }
+        if (size > limit || static_cast<uint64_t>(size) > ULONG_MAX) {
+            openError = -5;
+            return nullptr;
+        }
+        doc->access = {static_cast<unsigned long>(size), readBlock, doc.get()};
+        const std::string pass(length ? password : "", static_cast<size_t>(length));
+        doc->handle = api.FPDF_LoadCustomDocument(&doc->access, pass.empty() ? nullptr : pass.c_str());
         if (!doc->handle) {
             openError = static_cast<int32_t>(api.FPDF_GetLastError());
             return nullptr;
@@ -106,62 +219,39 @@ PageInfo scoop_pdf_page_info(Document* doc, int32_t index) {
 // The initial transform of RenderPageBitmapWithMatrix includes the intrinsic
 // crop and page rotation. Only apply display rotation, scale and tile offset.
 bool scoop_pdf_render(Document* doc, int32_t index, int32_t width, int32_t height,
-                      Matrix transform, bool annotations, void* dest, int64_t size) {
+                      Matrix transform, bool annotations, int32_t stride, void* dest, int64_t size) {
     if (width <= 0 || height <= 0 || width > INT32_MAX / 4 ||
-        static_cast<int64_t>(width) * 4 * height != size) return false;
+        stride < width * 4 || (stride & 3) || static_cast<int64_t>(stride) * height != size) return false;
     std::lock_guard<std::mutex> lock(gate);
     Page p(doc, index);
     if (!p.page) return false;
-    Handle bitmap = api.FPDFBitmap_CreateEx(width, height, 4, dest, width * 4);
+    Handle bitmap = api.FPDFBitmap_CreateEx(width, height, 4, dest, stride);
     if (!bitmap) return false;
     std::memset(dest, 255, static_cast<size_t>(size));
     const Rect clip{0, 0, static_cast<float>(width), static_cast<float>(height)};
     api.FPDF_RenderPageBitmapWithMatrix(bitmap, p.page, &transform, &clip, annotations ? 1 : 0);
     api.FPDFBitmap_Destroy(bitmap);
     auto* pixels = static_cast<uint8_t*>(dest);
-    for (int64_t i = 3; i < size; i += 4) pixels[i] = 255;
+    for (int y = 0; y < height; ++y) {
+        auto* row = pixels + static_cast<int64_t>(stride) * y;
+        for (int x = 3; x < width * 4; x += 4) row[x] = 255;
+        std::memset(row + width * 4, 0, static_cast<size_t>(stride - width * 4));
+    }
     return true;
 }
 
 Text* scoop_pdf_text(Document* doc, int32_t index, int64_t limit) {
     std::lock_guard<std::mutex> lock(gate);
-    Page p(doc, index);
-    if (!p.page) return nullptr;
-    Handle text = api.FPDFText_LoadPage(p.page);
-    if (!text) return nullptr;
-    auto result = std::unique_ptr<Text>(new (std::nothrow) Text());
-    const int n = api.FPDFText_CountChars(text);
-    if (result && n >= 0 && n <= limit) {
-        result->chars.reset(new (std::nothrow) Character[n]);
-        if (result->chars) {
-            result->count = n;
-            for (int i = 0; i < n; ++i) {
-                auto& c = result->chars[i];
-                c = {};
-                c.code = static_cast<int32_t>(api.FPDFText_GetUnicode(text, i));
-                if (api.FPDFText_IsGenerated(text, i) == 1) c.flags |= 1;
-                if (api.FPDFText_HasUnicodeMapError(text, i) == 1) c.flags |= 2;
-                auto& b = c.bounds;
-                if (api.FPDFText_GetCharBox(text, i, &b.left, &b.right, &b.bottom, &b.top))
-                    c.flags |= 4;
-                if (api.FPDFText_GetMatrix(text, i, &c.basis)) {
-                    c.flags |= 8;
-                    double x, y;
-                    if (api.FPDFText_GetCharOrigin(text, i, &x, &y)) {
-                        c.basis.e = static_cast<float>(x);
-                        c.basis.f = static_cast<float>(y);
-                        c.flags |= 16;
-                    }
-                }
-            }
-        }
-    } else if (result && n > limit) {
-        result->count = -2;
-    }
-    api.FPDFText_ClosePage(text);
+    auto result = std::unique_ptr<Text>(new (std::nothrow) Text(doc, index));
+    if (!result || !result->handle) return nullptr;
+    const int n = api.FPDFText_CountChars(result->handle);
+    result->count = n > limit ? -2 : n;
     return result.release();
 }
 int64_t scoop_pdf_char_count(Text* text) { return text->count; }
-Character scoop_pdf_character(Text* text, int64_t index) { return text->chars[index]; }
-void scoop_pdf_drop_text(Text* text) { delete text; }
+Character scoop_pdf_character(Text* text, int64_t index) { return text->get(index); }
+void scoop_pdf_drop_text(Text* text) {
+    std::lock_guard<std::mutex> lock(gate);
+    delete text;
+}
 }
