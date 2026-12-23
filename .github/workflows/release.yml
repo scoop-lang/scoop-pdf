@@ -1,0 +1,51 @@
+name: Release
+
+on:
+  push:
+    tags: ['*/*/v*']
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Build a candidate without publishing (group/name/vVERSION)'
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: registry-${{ github.ref }}-${{ github.event_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event.deleted != true
+    permissions:
+      actions: read
+      contents: read
+    runs-on: ubuntu-26.04
+    steps:
+      - if: github.event_name == 'push'
+        name: Require a successful main CI run for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh api --method GET "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs" \
+            -f branch=main -f event=push -f head_sha="$GITHUB_SHA" -f status=success -f per_page=1 \
+            | jq -er --arg sha "$GITHUB_SHA" '.workflow_runs[] | select(.head_sha == $sha) | .html_url'
+      - if: github.event_name == 'workflow_dispatch'
+        run: echo 'Manual runs only produce a candidate.'
+
+  scoop:
+    uses: scoop-lang/scoop-base-cones/.github/workflows/latest-scoop.yml@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+
+  package:
+    needs: [verify, scoop]
+    uses: ./.github/workflows/publish-cone.yml
+    with:
+      tag: ${{ inputs.tag || github.ref_name }}
+      scoop-version: ${{ needs.scoop.outputs.version }}
+      publish: ${{ github.event_name == 'push' }}
+    secrets:
+      R2_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+      R2_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}

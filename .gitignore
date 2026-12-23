@@ -1,0 +1,6 @@
+target/
+Cone.lock
+.scoop/
+__pycache__/
+.ruff_cache/
+.DS_Store

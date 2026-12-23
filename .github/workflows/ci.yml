@@ -1,0 +1,80 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  scoop:
+    uses: scoop-lang/scoop-base-cones/.github/workflows/latest-scoop.yml@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+
+  plan:
+    runs-on: ubuntu-26.04
+    outputs:
+      tags: ${{ steps.list.outputs.tags }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: list
+        name: Select every workspace member for packaging
+        run: python3 .github/scripts/workspace.py tags >> "$GITHUB_OUTPUT"
+
+  test:
+    name: Test ${{ matrix.target }}
+    needs: scoop
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-26.04
+            target: x86_64-unknown-linux-gnu
+          - runner: windows-2025
+            target: x86_64-pc-windows-msvc-ucrt
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop-ui
+          ref: 20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc
+          sparse-checkout: .github/scripts
+          path: ui
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+        with:
+          version: ${{ needs.scoop.outputs.version }}
+      - if: runner.os == 'Windows'
+        uses: ilammy/msvc-dev-cmd@v1
+        with:
+          arch: amd64
+      - if: runner.os == 'Linux'
+        name: Install desktop link dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y zstd pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev
+      - name: Build and test against this checkout
+        working-directory: project
+        run: python .github/scripts/workspace.py test --target ${{ matrix.target }} --ui ../ui
+
+  candidate:
+    needs: [scoop, plan]
+    strategy:
+      fail-fast: false
+      matrix:
+        tag: ${{ fromJSON(needs.plan.outputs.tags) }}
+    uses: ./.github/workflows/publish-cone.yml
+    with:
+      tag: ${{ matrix.tag }}
+      scoop-version: ${{ needs.scoop.outputs.version }}

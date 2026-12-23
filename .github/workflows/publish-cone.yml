@@ -1,0 +1,170 @@
+name: Package and publish one Cone
+
+on:
+  workflow_call:
+    inputs:
+      scoop-version:
+        description: Official Scoop release selected by CI
+        type: string
+        required: true
+      tag:
+        type: string
+        required: true
+      publish:
+        type: boolean
+        default: false
+    secrets:
+      R2_ACCESS_KEY_ID:
+        required: false
+      R2_SECRET_ACCESS_KEY:
+        required: false
+
+permissions:
+  contents: read
+
+env:
+  TOOLS_REF: 151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+  SCOOP_VERSION: ${{ inputs.scoop-version }}
+
+jobs:
+  package:
+    runs-on: ubuntu-26.04
+    outputs:
+      id: ${{ steps.select.outputs.id }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          path: project
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop
+          ref: v${{ env.SCOOP_VERSION }}
+          path: compiler
+          sparse-checkout: compiler/target-data
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop-base-cones
+          ref: ${{ env.TOOLS_REF }}
+          path: tools
+          sparse-checkout: |
+            scripts/registry
+            .github/actions/install-scoop
+          persist-credentials: false
+      - id: select
+        name: Match the tag to its manifest and target inputs
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          python3 tools/scripts/registry/release.py plan project compiler "$TAG"
+          echo "id=${TAG//\//-}" >> "$GITHUB_OUTPUT"
+      - uses: ./tools/.github/actions/install-scoop
+        with:
+          version: ${{ env.SCOOP_VERSION }}
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - if: steps.select.outputs.native == 'true'
+        uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop-ui
+          ref: 20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc
+          path: ui
+          sparse-checkout: .github/scripts
+          persist-credentials: false
+      - if: steps.select.outputs.native == 'true'
+        name: Use the Skia headers published with the selected graphics dependency
+        env:
+          CONE_PLAN: ${{ steps.select.outputs.plan }}
+        run: python ui/.github/scripts/graphics_headers.py
+      - name: Build the source archive, target archives and registry index
+        env:
+          CONE_PLAN: ${{ steps.select.outputs.plan }}
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-package"
+          "$RUNNER_TEMP/registry-package/bin/pip" install 'tomli-w>=1.2,<2'
+          "$RUNNER_TEMP/registry-package/bin/python" tools/scripts/registry/release.py package project native candidate
+      - name: Verify the search entry and version metadata
+        run: |
+          jq -e '
+            .search == 1 and (.packages | length == 1) and
+            (.packages[0] | .group and .name and .description and
+              (.categories | length > 0) and (.keywords | length > 0))
+          ' candidate/packages.json
+          jq -e '.metadata | .repository and (.authors | length > 0)' candidate/metadata/*/*/*.json
+      - if: ${{ !inputs.publish }}
+        uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop
+          ref: v${{ env.SCOOP_VERSION }}
+          path: compiler
+          sparse-checkout: tooling/registry
+          persist-credentials: false
+      - if: ${{ !inputs.publish }}
+        name: Test publication, retry and conflict handling in a local S3 bucket
+        run: |
+          "$RUNNER_TEMP/registry-package/bin/pip" install 'boto3>=1.38,<2' 'moto[s3]>=5.1,<6'
+          "$RUNNER_TEMP/registry-package/bin/python" tools/scripts/registry/test_publication.py compiler/tooling/registry candidate
+      - uses: actions/upload-artifact@v7
+        with:
+          name: registry-${{ steps.select.outputs.id }}
+          path: candidate/
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: package
+    if: ${{ !cancelled() && needs.package.result == 'success' && inputs.publish }}
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Require a push of the exact release tag
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          [[ "$GITHUB_EVENT_NAME" == push && "$GITHUB_REF" == "refs/tags/$TAG" ]]
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop-base-cones
+          ref: ${{ env.TOOLS_REF }}
+          path: tools
+          sparse-checkout: |
+            scripts/registry
+            .github/actions/install-scoop
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: scoop-lang/scoop
+          ref: v${{ env.SCOOP_VERSION }}
+          path: compiler
+          sparse-checkout: tooling/registry
+          persist-credentials: false
+      - uses: ./tools/.github/actions/install-scoop
+        with:
+          version: ${{ env.SCOOP_VERSION }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: registry-${{ needs.package.outputs.id }}
+          path: candidate
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - name: Install registry writer dependencies
+        run: |
+          python3 -m venv "$RUNNER_TEMP/registry-upload"
+          "$RUNNER_TEMP/registry-upload/bin/pip" install 'boto3>=1.38,<2'
+      - name: Publish archives and refresh the package index and catalog
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          R2_ENDPOINT_URL: ${{ vars.R2_ENDPOINT_URL }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+        run: |
+          : "${AWS_ACCESS_KEY_ID:?Set the R2_ACCESS_KEY_ID repository secret}"
+          : "${AWS_SECRET_ACCESS_KEY:?Set the R2_SECRET_ACCESS_KEY repository secret}"
+          : "${R2_BUCKET_NAME:?Set the R2_BUCKET_NAME repository variable}"
+          if [[ "$AWS_ACCESS_KEY_ID" == SCOOP_RELEASE_NOT_CONFIGURED || "$AWS_SECRET_ACCESS_KEY" == SCOOP_RELEASE_NOT_CONFIGURED ]]; then
+            echo "::error::Replace the R2 secret placeholders before publishing."
+            exit 1
+          fi
+          "$RUNNER_TEMP/registry-upload/bin/python" tools/scripts/registry/upload.py compiler/tooling/registry candidate
