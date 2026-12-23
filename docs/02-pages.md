@@ -2,9 +2,9 @@
 
 [← 架构](01-architecture.md) · [总览](../README.md) · [阅读与渲染 →](03-reader.md)
 
-## 0.1.0 实现范围
+## 当前实现
 
-[页变换实现](../src/scoop.pdf.reader/src/geometry.scoop)覆盖固有旋转、非零裁剪框、用户附加旋转和单块像素区域。全页像素宽高各自最多 16,777,216，即使只请求一小块也先检查全页坐标能否由单精度变换区分。缓冲区按请求块计量。超限由上层选择较低采样档重试，reader 不会自行降低质量。视图滚动和外扩采样由宿主控制。
+[页变换实现](../src/scoop.pdf.reader/src/geometry.scoop)覆盖固有旋转、非零裁剪框、用户附加旋转和单块像素区域。全页像素宽高各自最多 16,777,216，即使只请求一小块也先检查全页坐标能否由单精度变换区分。缓冲区按请求块计量。超限由上层选择较低采样档重试，reader 不会自行降低质量。`PdfPageSize.rasterBounds(scale, turn)` 可在枚举瓦片前探测该档。视图通过[整页网格](../src/scoop.pdf.ui/src/grid.scoop)和[采样规划](../src/scoop.pdf.ui/src/sampling.scoop)先核对单片与可见区预算，再请求 `renderTile`。
 
 [原生回归用例](../src/scoop.pdf.reader/tests/geometry.scoop)在内存中构造带非零 CropBox 的 PDF，同时组合四种固有旋转与四种用户旋转，逐一回读红色标记。轮廓按各自文件的提取结果测试。不同文件方位可能改变 PDFium 的原生提取顺序。
 
@@ -17,7 +17,7 @@
 | `PdfPageSize(width: Double, height: Double)` | 两个正值。生成页按 pt 计，72 pt 为一英寸。读取页按后端实际显示单位计，普通页采用相同的点尺度。 |
 | `PdfMetadata` | `title / author / subject / keywords / creator` 均为 `String?`。值类型保留缺失和空串的区别，PDFium 读入时两者均为 None。只承诺这些描述字段，不承诺原样移植 XMP。 |
 | `PdfDocumentId` | reader 每次打开分配的不透明身份。关闭后再打开相同字节也不相等。文件名、内存地址和缓存摘要都不能用作公开身份。 |
-| `PdfPageInfo` | `documentId, index, mediaBox?, cropBox?, effectiveBox, intrinsicRotation, size`。原始框用 PDF 坐标，size 已反映有效框及固有旋转。通过 `pagePoint(x,y)` 与 `userPoint(point)` 互换坐标，`pixelBounds(request)` 求整页像素框。 |
+| `PdfPageInfo` | `documentId, index, mediaBox?, cropBox?, effectiveBox, intrinsicRotation, size`。原始框用 PDF 坐标，size 已反映有效框及固有旋转。通过 `pagePoint(x,y)` 与 `userPoint(point)` 互换坐标，`pixelBounds(request)` 求整页像素框。`diagnostics` 区分缺失、无效、部分裁剪及完全不相交的页框。 |
 | `PdfBox(left, bottom, right, top)` | PDF 默认用户空间中的规范化框。缺失原始框返回 None。有效框取后端实际采用的结果。 |
 | `PdfPoint(x,y) / PdfQuad(p0,p1,p2,p3)` | reader 页内显示位置和按轮廓相邻排列的四点。对外均在下文 P 空间。退化轮廓不得伪造宽度。 |
 | `PdfTurn` | `R0 / R90 / R180 / R270`，顺时针四分之一转。文件固有方向与用户额外旋转分别保存。 |
@@ -48,7 +48,7 @@ PDF 中的比例声明可能改变物理单位。首版只保证文字与渲染�
 | 180° | `(w-u, h-v)` | `(w,h)` |
 | 270° | `(v, w-u)` | `(h,w)` |
 
-原生框可用 [FPDF_GetPageBoundingBox](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdfview.h)、[媒体框与裁剪框查询](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdf_transformpage.h)和 [FPDFPage_GetRotation](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/public/fpdf_edit.h)交叉检查。框缺省、越界、完全不相交时，记录后端采用的有效框与诊断。仅有原始字典值不足以自行裁剪第二次。
+原生框可用 [FPDF_GetPageBoundingBox](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdfview.h)、[媒体框与裁剪框查询](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdf_transformpage.h)和 [FPDFPage_GetRotation](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdf_edit.h)交叉检查。框缺省、越界、完全不相交时，记录后端采用的有效框与诊断。仅有原始字典值不足以自行裁剪第二次。
 
 对额外旋转 `Q`，以 P 的尺寸为输入再用同一旋转表，跳过纵轴翻转。令页面在交互区域的左上角为 `origin`，可用 `页面布局原点 − 滚动偏移` 得到。设 `z` 是每页单位的逻辑长度，`s` 是每页单位的物理像素数。
 
@@ -61,16 +61,20 @@ P = inverse(pageToView) · V
 
 式中列向量从右向左应用。在 [scoop.graphics.Transform](https://github.com/scoop-lang/scoop-ui/blob/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc/src/scoop.graphics/src/geometry/values.scoop) 中写成 `turn.then(scale).then(translation)`，`then` 先应用接收者。滚动已由父场景应用时，传入同一局部坐标内的实际原点，不能再次扣减。缩放锚定用旧逆矩阵取得指针下的 P，再求新原点使该 P 仍落在同一 V。
 
+无窗口宿主用 `page.placement(scale, turn, origin)` 取得 `PdfPageTransform`，调用 `map`、`inverse` 转换点。视图的 `PdfPagePlacement` 使用 `scoop.graphics.Transform` 表达同一变换。`page.pagePoint` 只在从 U 进入 P 时调用。
+
 通常 `s = z × deviceScale`。缓存可以把 s 量化到邻近档位，V 仍使用精确的 z。命中从 V 直接逆变换到 P，不能通过取整后的像素或低分辨率预览反推。四边形逐点变换，包围盒只用于粗筛和只接受矩形的接口。
 
 ## 瓦片的矩阵与边界
 
-PDFium 当前 [FPDF_RenderPageBitmapWithMatrix 实现](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/fpdfsdk/fpdf_view.cpp) 先取页面的 [GetDisplayMatrix](https://pdfium.googlesource.com/pdfium/+/refs/heads/main/core/fpdfapi/page/cpdf_page.cpp)，再拼接调用方矩阵。传入 **P 到 T** 的部分。不能再把 U 到 P 的翻转和文件旋转拼进去。字符几何来自 U，须在 reader 内转换一次。这一行为在每次变更 PDFium 版本时用下方样例锁定。
+PDFium 当前 [FPDF_RenderPageBitmapWithMatrix 实现](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/fpdfsdk/fpdf_view.cpp) 先取页面的 [GetDisplayMatrix](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/core/fpdfapi/page/cpdf_page.cpp)，再拼接调用方矩阵。传入 **P 到 T** 的部分。不能再把 U 到 P 的翻转和文件旋转拼进去。字符几何来自 U，须在 reader 内转换一次。这一行为在每次变更 PDFium 版本时用下方样例锁定。
 
 1. 在 D 中量化一次整页范围 `[0,ceil(width×s)) × [0,ceil(height×s))`。宽高已经过 Q。以同一全局网格切分瓦片，先按半开范围求交。不要分别舍入每块逻辑宽度。
 2. 可见核心为 `core`，为滤波和边缘抗锯齿按需扩到 `buffer`，并和整页格相交。矩阵平移用 **buffer** 原点，裁剪框是瓦片本地 `[0,width) × [0,height)`。
 3. 回贴时源矩形为 `core − buffer.origin`。用 `z/s` 还原目标矩形，最终裁到准确页框。外扩部分不能重复叠色。整页与分片路径共用同一尺度和原点。
 4. 同一页面高倍率下，若原生浮点矩阵已无法分辨所需像素精度，拒绝该档并报告限制。优先降低采样尺度，保持 V 和逻辑选区不变。内容依赖超出外扩范围时，增加合并区域或在预算内回退整页，不能承诺固定外扩适用于所有 PDF。
+
+`doc.render(index, request)` 只返回请求区。`doc.renderTile(index, request, outset = 2)` 先计算含边缘像素的矩形，`tile.core` 和 `tile.raster.region` 都使用 D 坐标，`tile.source` 使用 T 坐标。视图以 `Image.region` 只回贴核心。当前没有根据滤镜类型自动合并瓦片的检测机制，宿主可以显式请求更大的 `outset` 或整页。
 
 <a id="example"></a>
 ## 手算一例

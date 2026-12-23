@@ -2,16 +2,26 @@
 
 [← 视图与运行时](06-viewer.md) · [总览](../README.md) · [实施与发布 →](08-roadmap.md)
 
-## 0.1.0 回归套件
+## 当前源码的核验范围
 
-[公共值](../src/scoop.pdf/tests)、[reader](../src/scoop.pdf.reader/tests)、[writer](../src/scoop.pdf.writer/tests)和[视图](../src/scoop.pdf.ui/tests)分别验证 API。单元测试覆盖坐标往返、实际像素、几何查询、权限、线程、失败收尾与选区。联合测试使用 [roundtrip](../examples/roundtrip) 的独立应用和 MuPDF 回读。另有[窗口自测](../examples/viewer)，在接受场景后切换选区和页面变换。运行方法见[仓库首页](../README.md)。
+[公共值](../src/scoop.pdf/tests)、[阅读器](../src/scoop.pdf.reader/tests)、[写入器](../src/scoop.pdf.writer/tests)、[视图](../src/scoop.pdf.ui/tests)和[排版导出](../src/scoop.pdf.layout/tests)分别验证公开接口。下表将静态审查、可复跑的用例和仍需单独举证的目标分开。编号对应下方[验收矩阵](#matrix)。
+
+| 编号 | 当前实现与核验路径 | 仍须独立确认 |
+| --- | --- | --- |
+| P01–05 | [输入与权限](../src/scoop.pdf.reader/tests/input.scoop)、[所有权](review-io.md)、[旋转裁剪](../src/scoop.pdf.reader/tests/geometry.scoop)、[瓦片与限额](../src/scoop.pdf.reader/tests/resources.scoop)覆盖口令、权限、短读、线程、16 种旋转组合、行距与外扩。 | 原生调用中的取消只能在返回后生效。透明组、复杂滤镜与跨瓦片字形仍需逐文件对比。 |
+| P06–09 | [文字投影](../src/scoop.pdf.reader/tests/projection.scoop)、[导航](../src/scoop.pdf.reader/tests/nav.scoop)、[检索](../src/scoop.pdf.reader/tests/search.scoop)以及[选区](../src/scoop.pdf.ui/tests/selection.scoop)核对来源、共享连字、空文字区间、组合字素、方向、折叠和检索预算。 | 复杂多栏、竖排和隐藏 OCR 层的原始阅读顺序不能单凭几何确定。 |
+| P10–12、P19 | [视图审查](review-viewer.md)沿帧、选择、异步读取、键盘、手势和语义节点检查。另有[桌面窗口自检](../examples/viewer)，在接受场景后切换选区和页面变换。 | 丢帧和长时间延迟、真实触摸、系统剪贴板与辅助技术、长文档的原生句柄和内存回收要按目标实测。 |
+| P13–17 | [写入审查](review-io.md)覆盖借用、失败、元数据、图像压缩、结构与来源。[高级排版审查](review-layout.md)和[片段导出测试](../src/scoop.pdf.layout/tests/layout.scoop)覆盖跨栏回退、分色连字、注音及公式。 | 通用输出流失败可能留下已写出的前缀。不同提取器对结构和来源解释各异，仍需按产物独立验证。 |
+| P18、P20 | [联合示例](../examples/roundtrip)从公开接口导出再读入，另有 [MuPDF 验证脚本](../examples/roundtrip/verify.py)。[读写审查](review-io.md)记录运行库、版本锁和构建产物。 | 每个目标需独立的消费、联合链接和运行证据。registry 空缓存与离线复跑以实际发布的版本为准。 |
+
+本机核验使用 macOS ARM64、Scoop 0.1.9 与固定 PDFium 162.0.8230.0。对应源码修订 `08c6b19` 的三组 release 测试均通过，包括阅读器 32 项、写入器 21 项、视图 22 项。另行生成的双页输出用 PDFium 与系统 PDFKit 分别回读，核对页尺寸、文字、路径和图像色块。运行方法见[仓库首页](../README.md)。
 
 <a id="observed"></a>
 ## 已运行的外部实验
 
 本节数据来自两个已有的 Skia 输出文件，验证后端和设计假设。这些实验早于原生桥和控件，作为回归基线保留。
 
-在 macOS 27.3 ARM64 上用 `pypdfium2 5.16.0` 携带的 PDFium `161.0.8216.0@sourcebuild-toolchained`、系统 PDFKit 和 PyMuPDF 1.28.0 分别回读。另用 Poppler 26.11.0 在 96 dpi 渲染并查看四页。PDFium 来自临时测试依赖，与将来 `scoop-ui-support` 的实际发布制品分开验证。
+在 macOS 27.3 ARM64 上用 `pypdfium2 5.16.0` 携带的 PDFium `161.0.8216.0@sourcebuild-toolchained`、系统 PDFKit 和 PyMuPDF 1.28.0 分别回读。另用 Poppler 26.11.0 在 96 dpi 渲染并查看四页。PDFium 来自临时测试依赖，与 `scoop-ui-support v0.2.0` 实际交付的 162.0.8230.0 分开验证。
 
 | 文件与页 | PDFium | PDFKit | MuPDF |
 | --- | --- | --- | --- |
@@ -71,7 +81,8 @@ PY
 
 **特别观察。** 对同一页在内存改变文件旋转属性后，180° 时 PDFium 提取到 `是 First office `，共 15 条记录，其中序号 1 是生成的空格。其他三个方向取到 `First office 是`，共 14 条。取消裁剪后仍能复现。四次字母 F 的 U 框一致。用户旋转必须通过附加变换完成，不能修改文档的旋转属性再提取文字。此处记录的是本样本、本版本的行为。
 
-## 拟实现的验收矩阵
+<a id="matrix"></a>
+## 验收矩阵
 
 下表是长期验收目标，单个测试通过不能推断该行所有场景均已覆盖。
 
