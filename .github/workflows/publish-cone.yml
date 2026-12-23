@@ -71,13 +71,18 @@ jobs:
           repository: scoop-lang/scoop-ui
           ref: 20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc
           path: ui
-          sparse-checkout: .github/scripts
+          sparse-checkout: |
+            .github/scripts
+            vendor/skia
           persist-credentials: false
       - if: steps.select.outputs.native == 'true'
         name: Use the Skia headers published with the selected graphics dependency
         env:
           CONE_PLAN: ${{ steps.select.outputs.plan }}
-        run: python ui/.github/scripts/graphics_headers.py
+        run: |
+          python ui/.github/scripts/graphics_headers.py
+          mkdir -p project/vendor
+          cp -R ui/vendor/skia project/vendor/skia
       - name: Build the source archive, target archives and registry index
         env:
           CONE_PLAN: ${{ steps.select.outputs.plan }}
