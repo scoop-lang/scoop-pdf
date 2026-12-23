@@ -1,6 +1,6 @@
 # 一次写入，两次回读
 
-这个无窗口示例在同一进程里用 `scoop.pdf.writer` 生成两页 PDF，再用 `scoop.pdf.reader` 从磁盘打开它。运行时不需要检出图形库或排版库。示例的 `Cone.toml` 只声明公开的 registry 依赖，读写包均为 `0.1.0`。
+这个无窗口示例在同一进程里用 `scoop.pdf.writer` 生成两页 PDF，再用 `scoop.pdf.reader` 从磁盘打开它。运行时不需要检出图形库或排版库。示例的 `Cone.toml` 只声明公开的 registry 依赖，公共值与 writer 为 `0.1.1`，reader 为 `0.1.0`。
 
 - 两页分别为 300 × 180 pt 和 350 × 180 pt，各绘制一行文字、一条黑色矢量路径和一张红色位图。同一段落中的第三行不应写入任一页。
 - Reader 校验标题、页数和尺寸，渲染 BGRA 像素，检查连字处的命中与整词选择，再从第一页中间复制到第二页中间。默认结果为 `office 是\nSecond`，自定义分隔符得到 `office 是 / Second`。
@@ -8,7 +8,7 @@
 
 ## 运行
 
-从 `scoop-pdf` 仓库根目录执行。使用 Scoop 0.1.8、Python 3.10+ 和 curl。下例为 macOS ARM64。Linux x86_64 改用 `x86_64-unknown-linux-gnu`。Linux 需具备图形库的系统链接依赖。脚本按锁定摘要准备 [PDFium SDK](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.2.0)，输出运行库的绝对路径。
+从 `scoop-pdf` 仓库根目录执行。使用 Scoop 0.1.10、Python 3.10+ 和 curl。下例为 macOS ARM64。Linux x86_64 改用 `x86_64-unknown-linux-gnu`。Linux 需具备图形库的系统链接依赖。脚本按锁定摘要准备 [PDFium SDK](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.2.0)，输出运行库的绝对路径。
 
 ```sh
 work=$(mktemp -d)

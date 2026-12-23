@@ -14,13 +14,13 @@
 | [scoop.pdf.ui](src/scoop.pdf.ui/README.md) | 单页及连续阅读、缩放旋转、检索、跨页选择、复制和只读语义 | reader 与 Scoop UI |
 | [scoop.pdf.layout](src/scoop.pdf.layout/README.md) | 从 `ParagraphFragment` 或 `Pagination` 导出多栏、续排、注音与行内对象 | writer 与 `scoop.text.layout.skia` |
 
-本页描述当前源码。每个 Cone 的 group 为 `scoop`。本轮目标版本为公共值和 writer `0.1.1`，reader、ui 和 layout `0.1.0`。使用已发布的包时，请按实际版本查阅接口。
+本页描述当前源码。每个 Cone 的 group 为 `scoop`。公共值和 writer 的版本为 `0.1.1`，reader、ui 和 layout `0.1.0`。使用已发布的包时，请按实际版本查阅接口。
 
 排版适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text) 的 `scoop.text.layout` 和 `scoop.text.layout.skia`。只生成 PDF 时无需下载 PDFium。
 
 ## 运行示例
 
-本地源码核验使用 Scoop 0.1.9。CI 和发布的实际版本见[工具链锁](.github/scoop-version)。Ubuntu 26.04 x86_64 上带 GTK 与 Skia 的应用曾遇到 HarfBuzz 隐藏符号链接错误，需按目标单独验证。
+CI 与发布使用 [Scoop 0.1.10](.github/scoop-version)。在 GNU/Linux 上同时使用静态 Skia 与 GTK 时，建议使用该版本或更高版本，以便链接器分别解析两者的 HarfBuzz 符号。
 
 示例是独立消费工程，默认按各自的 `Cone.toml` 解析已发布依赖。核验本地改动时，可在示例的临时副本中通过 `[overrides]` 指向本地依赖。
 

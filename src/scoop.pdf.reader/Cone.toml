@@ -32,8 +32,8 @@ path = "tests"
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.pdf" = "0.1.0"
-"scoop:scoop.text" = "0.1.0"
+"scoop:scoop.pdf" = "0.1.1"
+"scoop:scoop.text" = "0.1.1"
 "scoop:scoop.charset" = "0.1.6"
 "scoop:scoop.text.backend" = "0.1.5"
 "scoop:scoop.std" = "0.1.0"

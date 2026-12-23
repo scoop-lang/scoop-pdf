@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf"
-version = "0.1.0"
+version = "0.1.1"
 kind = "library"
 description = "阅读和生成 PDF 共用的页面尺寸、元数据和错误类型"
 categories = ["graphics", "text"]

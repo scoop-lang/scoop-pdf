@@ -28,10 +28,10 @@ supported-targets = [
 "scoop:scoop.core" = "0.1.0"
 "scoop:scoop.std" = "0.1.0"
 "scoop:scoop.graphics" = "0.1.8"
-"scoop:scoop.pdf" = "0.1.0"
-"scoop:scoop.pdf.writer" = "0.1.0"
-"scoop:scoop.text" = "0.1.0"
-"scoop:scoop.text.layout" = "0.1.0"
+"scoop:scoop.pdf" = "0.1.1"
+"scoop:scoop.pdf.writer" = "0.1.1"
+"scoop:scoop.text" = "0.1.1"
+"scoop:scoop.text.layout" = "0.1.1"
 "scoop:scoop.text.layout.skia" = "0.1.0"
 
 [test-dependencies]

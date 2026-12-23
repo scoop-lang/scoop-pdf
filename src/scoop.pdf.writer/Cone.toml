@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.writer"
-version = "0.1.0"
+version = "0.1.1"
 kind = "library"
 description = "使用 SkPDF 和 Scoop 画布生成带文字与图片的 PDF"
 categories = ["graphics", "text"]
@@ -32,7 +32,7 @@ path = "tests"
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.pdf" = "0.1.0"
+"scoop:scoop.pdf" = "0.1.1"
 "scoop:scoop.std" = "0.1.0"
 "scoop:scoop.platform" = "0.1.0"
 "scoop:scoop.graphics" = "0.1.8"

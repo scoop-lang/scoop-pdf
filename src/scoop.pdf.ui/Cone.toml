@@ -34,8 +34,8 @@ supported-targets = [
 "scoop:scoop.window" = "0.1.0"
 "scoop:scoop.surface" = "0.1.0"
 "scoop:scoop.ui" = "0.1.5"
-"scoop:scoop.text" = "0.1.0"
-"scoop:scoop.pdf" = "0.1.0"
+"scoop:scoop.text" = "0.1.1"
+"scoop:scoop.pdf" = "0.1.1"
 "scoop:scoop.pdf.reader" = "0.1.0"
 
 [test-dependencies]
