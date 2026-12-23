@@ -1,0 +1,175 @@
+package scoop.pdf.layout
+
+import scoop.compiler.includeBytes
+import scoop.graphics.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.pdf.writer.*
+import scoop.test.*
+import scoop.text.*
+import scoop.text.layout.*
+import scoop.text.layout.host.*
+import scoop.text.layout.skia.*
+
+private val stamp = SourceStamp(8L, 5L)
+
+private val normal = RunStyle(FontRequest(["Example"], 20.0))
+
+private val paper = PdfPageSize(320.0, 220.0)
+
+private val start = Point(12.0, 20.0)
+
+private fun fonts(): FontPack = fontPack(
+    [
+        FontEntry("Example", includeBytes("data/Roboto-Regular.ttf")),
+        FontEntry("Example", includeBytes("data/NotoSansCJK-VF-subset.otf.ttc"))
+    ]
+)
+
+private class Inks : Palette {
+    public override fun resolve(paintId: Long): PaintStyle = PaintStyle(
+        if (paintId == 0L) Color.Black else Color(0.0, 0.0, 1.0),
+        stroke = Some(TextStroke(0.25, Color.Black)),
+        shadow = Some(TextShadow(Point(0.5, 1.0), 0.0, Color.Black))
+    )
+}
+
+private class InlineGraphic : ObjectPainter {
+    public override fun draw(canvas: Canvas, placement: ObjectPlacement) {
+        val box = placement.rect
+        canvas.drawRect(Rect(box.x, box.y, box.width, box.height), Paint(Color.Black))
+    }
+}
+
+private fun single(f: PdfFragment): PdfLayoutPlan = pdfLayoutPlan(
+    [PdfLayoutPage(paper, [PdfBlock(f, start)])]
+)
+
+@Test
+private class FragmentExport {
+    @Test fun multicolorLigatureHasOneSource() {
+        val pack = fonts()
+        val input = paragraphInput(stamp, normal) {
+            text("of")
+            span(normal.{paintId: 1L}) { text("fice") }
+        }
+        val page = skiaEngine(pack).use { engine -> engine.prepare(input).natural() }
+        val fragment = pdfFragment(stamp, page)
+        assertEquals(ByteRange(1L, 4L), fragment.spans[1L].source)
+        assertEquals("office", fragment.text)
+        val plan = single(fragment)
+        val output = skiaRenderer(pack)
+            .use { renderer ->
+                writeLayoutPdf(plan, renderer, palette = Inks(), requireComplete = true)
+            }
+        openPdf(output.bytes)
+            .use { doc ->
+                val page = doc.textPage(0L)
+                assertEquals("office", page.text)
+                assertEquals(1L, page.search("ffi").size)
+            }
+        assertFailsWith<IllegalArgumentException> { pdfFragment(SourceStamp(8L, 6L), page) }
+        skiaRenderer(fonts())
+            .use { renderer -> assertFailsWith<LayoutException> { writeLayoutPdf(plan, renderer) } }
+    }
+    @Test fun rubyAndFormulaAreNotDuplicateBodyText() {
+        val pack = fonts()
+        val input = paragraphInput(stamp, normal) {
+            ruby("是", "shi", RunStyle(FontRequest(["Example"], 9.0)))
+            objectItem(ObjectKey.Number(1L), "x²", LogicalSize(24.0, 20.0))
+        }
+        val page = skiaEngine(pack).use { engine -> engine.prepare(input).natural() }
+        val plan = single(pdfFragment(stamp, page))
+        assertEquals("是x²", plan.logicalText())
+        val output = skiaRenderer(pack)
+            .use { renderer ->
+                assertFailsWith<LayoutException> { writeLayoutPdf(plan, renderer) }
+                writeLayoutPdf(
+                    plan,
+                    renderer,
+                    objects = Some(InlineGraphic()),
+                    objectRole = { _, _ -> PdfRole.Formula }
+                )
+            }
+        openPdf(output.bytes).use { doc -> assertEquals("是", doc.textPage(0L).text) }
+    }
+    @Test fun onlyCommittedColumnsReachTheWriter() {
+        val pack = fonts()
+        val input = plainParagraph(stamp, "First\nSecond", normal)
+        val pagination = skiaEngine(pack)
+            .use { engine ->
+                paginate(
+                    engine.prepare(input),
+                    [rectRegion(120.0, Some(32.0)), rectRegion(120.0)],
+                    PagePolicy(1L, 1L)
+                )
+            }
+        assertEquals(2L, pagination.pages.size)
+        val columns = [PdfColumn(0L, start), PdfColumn(1L, start)]
+        val plan = planPdfLayout(stamp, pagination, [paper, paper], columns)
+        assertEquals(input.text, plan.logicalText())
+        val onOne = planPdfLayout(
+            stamp,
+            pagination,
+            [paper],
+            [columns[0L], PdfColumn(0L, Point(170.0, 20.0))]
+        )
+        assertEquals(2L, onOne.pages[0L].blocks.size)
+        assertFailsWith<IllegalArgumentException> { pdfLayoutPlan([plan.pages[1L]]) }
+        assertFailsWith<IllegalArgumentException> {
+            pdfLayoutPlan([plan.pages[0L], plan.pages[0L]])
+        }
+        val output = skiaRenderer(pack).use { renderer -> writeLayoutPdf(plan, renderer) }
+        openPdf(output.bytes)
+            .use { doc ->
+                assertEquals(2L, doc.pageCount)
+                assertEquals("First", doc.textPage(0L).text)
+                assertEquals("Second", doc.textPage(1L).text)
+            }
+    }
+
+    @Test fun realGlyphsFollowTheLastCommittedCheckpoint() {
+        val pack = fonts()
+        val style = RunStyle(FontRequest(["Example"], 10.0))
+        val settings = ParagraphFormat(lineHeight = LineHeight.AtLeast(16.0))
+        val shape = wrappedRegion(50.0, Some(64.0), [Exclusion(0.0, 20.0, 32.0, 56.0)])
+        val rest = rectRegion(40.0)
+        val columns = [PdfColumn(0L, start), PdfColumn(1L, start)]
+        for (suffix in ["是", ""]) {
+            val input = paragraphInput(stamp, style, settings) {
+                text("是是是是是是是")
+                objectItem(
+                    ObjectKey.Number(10L),
+                    "x²",
+                    LogicalSize(10.0, 32.0),
+                    ObjectAlignment.Start
+                )
+                text("是是是是是是是" + suffix)
+            }
+            val pages = skiaEngine(pack).use { e -> paginate(e.prepare(input), [shape, rest]) }
+            val plan = planPdfLayout(stamp, pages, [paper, paper], columns)
+            assertEquals("是是是是是是是x²是是是是是是是" + suffix, plan.logicalText())
+            val next = if (suffix == "") 24L else 33L
+            assertEquals(next, pages.pages[0L].fragment.consumed.end)
+            assertEquals(next, pages.pages[1L].fragment.consumed.start)
+            if (suffix == "")
+                assertEquals(ByteRange(24L, 36L), pages.pages[1L].fragment.lines[0L].range)
+            val output = skiaRenderer(pack)
+                .use { renderer ->
+                    writeLayoutPdf(
+                        plan,
+                        renderer,
+                        objects = Some(InlineGraphic()),
+                        objectRole = { _, _ -> PdfRole.Formula }
+                    )
+                }
+            openPdf(output.bytes)
+                .use { document ->
+                    val left = document.textPage(0L)
+                    val right = document.textPage(1L)
+                    assertEquals(if (suffix == "") 7L else 10L, left.search("是").size)
+                    assertEquals(if (suffix == "") 7L else 5L, right.search("是").size)
+                }
+        }
+    }
+}

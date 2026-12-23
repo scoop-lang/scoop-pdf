@@ -2,15 +2,15 @@
 
 [← 文字与选择](04-text.md) · [总览](../README.md) · [视图与运行时 →](06-viewer.md)
 
-## 0.1.0 范围与后续扩展
+## 输出层次
 
-当前包只写入内存，支持页回调、图形与图片、按完整行分页、带源文字、元数据和 JPEG 编码策略。绘制失败时中止文档。诊断针对 `drawText / drawLines` 检测到的缺字、合成文字或缺少映射。任意 Canvas 操作、嵌入字体和阅读器的最终逻辑复制结果仍需要独立验证。文件替换、流式输出、严格语义模式和新排版片段适配是后续工作。
+[写入器](../src/scoop.pdf.writer/README.md)提供内存、流与文件输出，处理页面、图片、元数据、结构树、链接、已排好的同宽文字和绘制事务。[高级排版适配器](../src/scoop.pdf.layout/README.md)单独消费已确认的段落片段，负责核对源映射与构建阅读顺序。静态审查分别见[读写](review-io.md)和[片段导出](review-layout.md)。
 
 ## 可独立使用的页画布
 
 `scoop.pdf.writer` 创建新文件。调用者决定页序、尺寸、页边距和内容。首个后端使用已经随 `scoop.graphics 0.1.8` 发布的 SkPDF。无需打开 PDFium、创建窗口、启动应用事件循环或等待新的段落排版引擎。
 
-[0.1.0 实现与示例](../src/scoop.pdf.writer/README.md)已覆盖下列内存输出接口。`layout` 是调用方拥有的 `scoop.graphics.text.TextLayout`，含三行。这里只输出前两行，每页一行。`artwork` 是同一份已录制的 `Drawing`，在回调期间保持有效。
+[实现与示例](../src/scoop.pdf.writer/README.md)已覆盖下列内存输出接口。`layout` 是调用方拥有的 `scoop.graphics.text.TextLayout`，含三行。这里只输出前两行，每页一行。`artwork` 是同一份已录制的 `Drawing`，在回调期间保持有效。
 
 ```scoop
 import scoop.graphics.*
@@ -33,7 +33,7 @@ val bytes = output.bytes
 
 | 接口 | 语义 |
 | --- | --- |
-| `writePdf(options: PdfWriteOptions = PdfWriteOptions(), block: (PdfWriter) -> Unit): PdfOutput` | 创建并独占一次文档事务。回调正常返回才完成输出。首版至少一页。 |
+| `writePdf(options: PdfWriteOptions = PdfWriteOptions(), block: (PdfWriter) -> Unit): PdfOutput` | 创建并独占一次文档事务。回调正常返回才完成输出。至少一页。 |
 | `PdfWriter.page(size: PdfPageSize, draw: (PdfPageWriter) -> Unit)` | 同步打开一页，按正常返回顺序提交。不允许嵌套或并发。 |
 | `PdfPageWriter.index: Long / size: PdfPageSize / canvas: Canvas` | 页索引从 0 开始。只在本次回调和创建线程使用。不能保存到其他对象供稍后绘制。 |
 | `PdfPageWriter.drawText(layout: TextLayout, origin: Point = Point(0.0, 0.0))` | 使用 `Canvas.drawText(layout, TextDrawMode.WithSource, origin)`。 |
@@ -48,7 +48,7 @@ val bytes = output.bytes
 
 - [固定版本 SkPDF 配置](https://github.com/google/skia/blob/f326a1e25fc736704063922b9ce76b527b1c5efe/include/docs/SkPDFDocument.h)中无损编码策略对应 `fEncodingQuality = 101`。`Jpeg(quality)` 仅接受 0 到 100，用于符合条件的不透明图像。通过 [MetadataWithCallbacks](https://github.com/google/skia/blob/f326a1e25fc736704063922b9ce76b527b1c5efe/include/docs/SkPDFJpegHelpers.h) 配置 JPEG 编解码。透明位图不能静默合成白底。新增的 `Image.encodeJpeg` 用于应用另行导出图片，写 PDF 无需逐张预编码。
 - 保留可表达的文字、路径与图像。按 [SkPDF 对绘制效果的支持](https://skia.org/docs/user/sample/pdf/) 评估滤镜、透视、混合和阴影。记录能观测到的退化。任意 Canvas 指令和已录制内容可能不可分析，不能靠一个“没有警告”标志保证每个字都可复制。
-- 文件接口留到下一步。`writePdfFile` 应先写目标目录内的临时文件，完成并确认底层输出成功后再替换目标。失败不覆盖旧文件。直接流输出若无法回滚，必须单独声明部分写入合同。首版只有内存返回，避免把未完成文件交给调用方。
+- `writePdfFile` 先在目标目录创建暂存文件，写入并同步成功后才移动至目标。移动前失败不会覆盖旧文件。`writePdfTo` 把已完成的 PDF 分块写入调用者提供的流。中途写入失败可能保留前缀，流由调用者关闭。
 
 ### 资源状态
 
@@ -75,9 +75,9 @@ val bytes = output.bytes
 4. 宽度发生变化时，不能对原布局截取一段字符串后猜测续排。首版便捷分页只承诺同宽路径。复杂版式交给上层排好再送入 writer。
 
 <a id="layout"></a>
-## 接入未来的 scoop-text
+## 接入 scoop-text
 
-以 `scoop-text@3db7c0e` 的 `docs/02-model.md`、`03-api.md` 和 `06-validation.md` 为依据。以下只约定衔接点，不把下述提案写入当前发布依赖。
+使用独立的 `scoop.pdf.layout`。宿主先确定页面与栏，适配器的 `planPdfLayout` 消费已提交的分页。自定义页可由 `pdfFragment` 和 `PdfPageWriter.drawFragment` 组合。普通写入器无需依赖这一层。
 
 | 文档层已确定的输入 | PDF 适配器要做的事 |
 | --- | --- |
@@ -97,4 +97,4 @@ val bytes = output.bytes
 2. **源映射**要求字体、字形、位置、簇和实际 UTF-8 一起进入后端。按受支持字体检查嵌入、子集和 ToUnicode 的实际结果。缺失的映射要显式诊断，不能根据字形 ID 逆推 Unicode。
 3. **逻辑文本**要求跨阅读器回读验证。分色连字、RTL、竖排、行内对象、缺字和多栏各有样本。后续评估结构树、标记内容、ActualText 或单次语义发射能否解决目标场景。未证明前不承诺任意阅读器精确复制、PDF/UA 或 PDF/A 合规。
 
-首版提供画布和带源绘制，不开放无法兑现的“强制全部可复制”开关。将来如引入严格模式，必须限制可接受的绘制路径、在输出前验证字面与源映射，并对无法证明的内容拒绝提交。[分色连字实测](07-validation.md#observed)是升级这一承诺的必过案例。
+旧版文字的 `RequireMapped` 限制画布入口，拒绝无法检查的输出路径。高级排版使用独立的规范字形与源映射检查。两者都保留[分色连字实测](07-validation.md#observed)作为回归依据。结构节点和单次附源绘制不能保证任意阅读器的逻辑复制结果。

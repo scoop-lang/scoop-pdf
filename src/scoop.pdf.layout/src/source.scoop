@@ -1,0 +1,151 @@
+package scoop.pdf.layout
+
+import scoop.collections.sortedBy
+import scoop.collections.HashMap
+import scoop.text.ByteRange
+import scoop.text.layout.*
+
+/** Source order is independent of the paint traversal. Generated anchors and
+ * annotations carry display text in the referenced run but add no logical bytes. */
+public struct PdfSourceSpan(
+    val source: ByteRange,
+    val kind: SourceKind,
+    val run: Long?,
+    val text: String
+)
+
+public enum PdfLayoutIssueKind {
+    MissingGlyph, MissingAlternative, Truncated, Overflow
+}
+
+public struct PdfLayoutIssue(
+    val stamp: SourceStamp,
+    val source: ByteRange,
+    val kind: PdfLayoutIssueKind
+)
+
+public class PdfFragment internal constructor(
+    public val layout: ParagraphFragment,
+    public val spans: Array<PdfSourceSpan>,
+    public val text: String,
+    public val issues: Array<PdfLayoutIssue>
+)
+
+internal fun demand(value: Boolean, detail: String) {
+    if (!value) throw IllegalArgumentException(Some(detail))
+}
+
+private fun textSource(kind: SourceKind): Boolean = when (kind) {
+    case Generated -> false
+    case Annotation -> false
+    else -> true
+}
+
+private fun validateRun(entry: SourceMapEntry, runs: Array<GlyphRun>, seen: MutableArray<Boolean>) {
+    val required = when (entry.kind) {
+        case Text -> true
+        case Transformed -> true
+        case Annotation -> true
+        case Generated -> true
+        else -> false
+    }
+    demand((entry.run != None) == required, "glyph source kind does not match its run")
+    val id = entry.run ?: return
+    demand(id >= 0L && id < runs.size && !seen[id], "duplicate or unknown source run")
+    val run = runs[id]
+    demand(
+        run.source == entry.source && run.line == entry.line && run.segment == entry.segment,
+        "source and glyph placement disagree"
+    )
+    demand((run.generated == None) == textSource(entry.kind), "inconsistent generated glyph source")
+    seen[id] = true
+}
+
+/** Preflight an already selected fragment. Unpainted control characters still
+ * have source ranges. Only objects registered in the input receive alternate text. */
+public fun pdfFragment(expected: SourceStamp, fragment: ParagraphFragment): PdfFragment {
+    demand(expected == fragment.stamp, "layout belongs to a different paragraph or revision")
+    val runs = fragment.glyphRuns()
+    val seen = MutableArray<Boolean>(runs.size) { _ -> false }
+    val issues = ArrayList<PdfLayoutIssue>()
+    val ordered = ArrayList<SourceMapEntry>()
+    val consumed = fragment.consumed
+    for (entry in fragment.sourceMap) {
+        val source = entry.source
+        demand(
+            source.start >=
+                consumed.start &&
+                source.end <=
+                consumed.end &&
+                source.start <=
+                source.end,
+            "mapping outside the consumed text"
+        )
+        demand(
+            (entry.kind == SourceKind.Generated) == (source.start == source.end),
+            "generated text must have an empty anchor"
+        )
+        validateRun(entry, runs, seen)
+        ordered.add(entry)
+    }
+    for (present in seen)
+        demand(present, "glyph run missing from source map")
+    for (note in fragment.diagnostics) {
+        val kind = when (note.code) {
+            case MissingGlyph -> PdfLayoutIssueKind.MissingGlyph
+            case Clipped -> PdfLayoutIssueKind.Truncated
+            case Overflow -> PdfLayoutIssueKind.Overflow
+            else -> continue
+        }
+        issues.add(PdfLayoutIssue(expected, note.range, kind))
+    }
+    val spans = ArrayList<PdfSourceSpan>()
+    val logical = StringBuilder()
+    val placed = HashMap<Long, ObjectKey>()
+    for (item in fragment.objects)
+        demand(placed.put(item.source.start, item.key) == None, "duplicate object placement")
+    val objects = fragment.input.objects
+    var objectIndex = 0L
+    var hi = objects.size
+    while (objectIndex < hi) {
+        val mid = objectIndex + (hi - objectIndex) / 2L
+        if (objects[mid].range.start < consumed.start) objectIndex = mid + 1L else hi = mid
+    }
+    var next = consumed.start
+    for (entry in ordered.sortedBy<SourceMapEntry, Long> { e -> e.source.start }) {
+        val source = entry.source
+        val piece = if (textSource(entry.kind)) {
+            demand(next == source.start, "gap or overlap in logical text")
+            next = source.end
+            when (entry.kind) {
+                case Object(val key) -> {
+                    demand(
+                        objectIndex < objects.size && placed[source.start] == Some(key),
+                        "misplaced object source"
+                    )
+                    val item = objects[objectIndex]
+                    demand(item.key == key && item.range == source, "object key mismatch")
+                    objectIndex += 1L
+                    val alt = item.alternateText
+                    if (alt.byteLength == 0L)
+                        issues
+                            .add(
+                                PdfLayoutIssue(
+                                    expected,
+                                    source,
+                                    PdfLayoutIssueKind.MissingAlternative
+                                )
+                            )
+                    alt
+                }
+
+                else -> fragment.input.index.slice(source)
+            }
+        } else
+            ""
+        logical.append(piece)
+        spans.add(PdfSourceSpan(source, entry.kind, entry.run, piece))
+    }
+    demand(next == consumed.end, "missing logical text at fragment end")
+    return PdfFragment(fragment, spans.toArray(), logical.toString(), issues.toArray())
+}

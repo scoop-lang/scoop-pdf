@@ -1,0 +1,171 @@
+package scoop.pdf.layout
+
+import scoop.collections.HashMap
+import scoop.graphics.*
+import scoop.pdf.*
+import scoop.pdf.writer.*
+import scoop.text.layout.*
+import scoop.text.layout.skia.*
+
+/** A borrowed page, renderer and object painter. No shaping, reflow or text
+ * extraction is performed inside this callback. */
+public fun PdfPageWriter.drawFragment(
+    fragment: PdfFragment,
+    renderer: SkiaRenderer,
+    origin: Point = Point(0.0, 0.0),
+    palette: Palette = uniformPalette(),
+    objects: ObjectPainter? = None
+) {
+    demand(
+        origin.x.toFloat().isFinite() && origin.y.toFloat().isFinite(),
+        "invalid PDF fragment origin"
+    )
+    renderer.draw(canvas, fragment.layout, origin, palette, objects, GlyphOutput.Canonical)
+}
+
+private class BlockTags(val node: Int, val objects: HashMap<Long, Int>)
+
+/** Object traversal during painting can differ from source order. Look up
+ * the structure node by source offset within this exact block. */
+private class TaggedObjects(
+    private val page: PdfPageWriter,
+    private val tags: BlockTags,
+    private val painter: ObjectPainter
+) : ObjectPainter {
+    public override fun draw(canvas: Canvas, placement: ObjectPlacement) {
+        val id = tags.objects[placement.source.start] ?:
+            throw PdfException(PdfError.OutputFailure, "missing PDF object tag")
+        page.tagged(id) { _ -> painter.draw(canvas, placement) }
+    }
+}
+
+private class StructurePlan(
+    val root: PdfStructureNode,
+    val blocks: Array<BlockTags>
+)
+
+private fun structure(
+    plan: PdfLayoutPlan,
+    maxNodes: Long,
+    role: (SourceStamp, ObjectKey) -> PdfRole
+): StructurePlan {
+    var next = 1
+    val paragraphs = ArrayList<PdfStructureNode>()
+    val tags = ArrayList<BlockTags>()
+    var current: SourceStamp? = None
+    var paragraph = 0
+    val nodes = ArrayList<PdfStructureNode>()
+    for (page in plan.pages) {
+        for (block in page.blocks) {
+            val fragment = block.fragment
+            val starts = current != Some(fragment.layout.stamp)
+            val count = fragment.layout.objects.size + (if (starts) 1L else 0L)
+            if (count > maxNodes - next.toLong() || count > Int.MAX_VALUE.toLong() - next.toLong())
+                throw PdfException(PdfError.LimitExceeded, "PDF structure budget")
+            if (starts) {
+                if (paragraph > 0)
+                    paragraphs
+                        .add(PdfStructureNode(paragraph, PdfRole.P, children = nodes.toArray()))
+                nodes.clear()
+                current = Some(fragment.layout.stamp)
+                next += 1
+                paragraph = next
+            }
+            val ids = HashMap<Long, Int>()
+            for (span in fragment.spans) {
+                when (span.kind) {
+                    case Object(val key) -> {
+                        next += 1
+                        val kind = role(fragment.layout.stamp, key)
+                        demand(
+                            kind == PdfRole.Figure || kind == PdfRole.Formula,
+                            "invalid inline object role"
+                        )
+                        val alt = if (span.text.byteLength == 0L) None else Some(span.text)
+                        nodes.add(PdfStructureNode(next, kind, alt = alt))
+                        ids[span.source.start] = next
+                    }
+
+                    else -> Unit
+                }
+            }
+            tags.add(BlockTags(paragraph, ids))
+        }
+    }
+    if (paragraph > 0)
+        paragraphs.add(PdfStructureNode(paragraph, PdfRole.P, children = nodes.toArray()))
+    return StructurePlan(
+        PdfStructureNode(1, PdfRole.Document, children = paragraphs.toArray()),
+        tags.toArray()
+    )
+}
+
+private fun preflight(plan: PdfLayoutPlan, renderer: SkiaRenderer, objects: ObjectPainter?) {
+    if (renderer.isClosed) throw IllegalStateException(Some("closed layout renderer"))
+    for (page in plan.pages) {
+        for (block in page.blocks) {
+            val layout = block.fragment.layout
+            if (layout.environment.domain !== renderer.pack.domain)
+                throw LayoutException(
+                    LayoutError.FontMismatch,
+                    "PDF layout and renderer have different font packs"
+                )
+            if (layout.objects.size > 0L) {
+                val _ = objects ?:
+                    throw LayoutException(LayoutError.Unsupported, "missing PDF object painter")
+            }
+        }
+    }
+}
+
+/** Automatic structure assigns P nodes and Figure or Formula nodes with Alt.
+ * It does not imply arbitrary ActualText replacement or PDF/UA conformance.
+ * Custom structures can use PdfPageWriter.tagged and drawFragment directly. */
+public fun writeLayoutPdf(
+    plan: PdfLayoutPlan,
+    renderer: SkiaRenderer,
+    options: PdfWriteOptions = PdfWriteOptions(),
+    palette: Palette = uniformPalette(),
+    objects: ObjectPainter? = None,
+    objectRole: (SourceStamp, ObjectKey) -> PdfRole = { _, _ -> PdfRole.Figure },
+    requireComplete: Boolean = false
+): PdfOutput {
+    demand(options.structure?.id == None, "use drawFragment with a custom structure")
+    if (options.textPolicy == PdfTextPolicy.RequireMapped)
+        throw PdfException(PdfError.Unsupported, "RequireMapped excludes custom canvas renderers")
+    if (plan.pages.size > options.maxPages)
+        throw PdfException(PdfError.LimitExceeded, "PDF page limit")
+    if (requireComplete && plan.issues.size > 0L)
+        throw PdfException(PdfError.TextFailure, "unresolved layout diagnostics")
+    preflight(plan, renderer, objects)
+    val tree = structure(plan, options.maxStructureNodes, objectRole)
+    return writePdf(options.{structure: Some(tree.root)}) { pdf ->
+        var i = 0L
+        for (sheet in plan.pages) {
+            val first = i
+            i += sheet.blocks.size
+            pdf
+                .page(sheet.size) { page ->
+                    for (j in 0L..<sheet.blocks.size) {
+                        val block = sheet.blocks[j]
+                        val tags = tree.blocks[first + j]
+                        val painter: ObjectPainter? = when (objects) {
+                            case Some(val delegate) -> Some(TaggedObjects(page, tags, delegate))
+                            case None -> None
+                        }
+                        page
+                            .tagged(tags.node) { lease ->
+                                lease
+                                    .drawFragment(
+                                        block.fragment,
+                                        renderer,
+                                        block.origin,
+                                        palette,
+                                        painter
+                                    )
+                            }
+                    }
+                }
+        }
+    }
+}

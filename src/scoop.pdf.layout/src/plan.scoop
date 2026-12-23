@@ -1,0 +1,119 @@
+package scoop.pdf.layout
+
+import scoop.collections.HashMap
+import scoop.graphics.Point
+import scoop.pdf.*
+import scoop.text.layout.*
+import scoop.text.layout.host.*
+
+/** A region in the host's pagination list can share a physical page with other columns. */
+public struct PdfColumn(val page: Long, val origin: Point)
+
+public struct PdfBlock(val fragment: PdfFragment, val origin: Point)
+
+public struct PdfLayoutPage(val size: PdfPageSize, val blocks: Array<PdfBlock>)
+
+/** Physical pages, then blocks in reading order. Reading order need not be left to right. */
+public class PdfLayoutPlan internal constructor(
+    public val pages: Array<PdfLayoutPage>,
+    public val issues: Array<PdfLayoutIssue>
+) {
+    public fun logicalText(separator: String = "\n"): String {
+        val result = StringBuilder()
+        var previous: SourceStamp? = None
+        for (page in pages) {
+            for (block in page.blocks) {
+                val current = block.fragment.layout.stamp
+                if (previous != None && previous != Some(current)) result.append(separator)
+                result.append(block.fragment.text)
+                previous = Some(current)
+            }
+        }
+        return result.toString()
+    }
+}
+
+/** Validate all placements before entering the writer. For intentionally partial
+ * paragraphs use pdfFragment and PdfPageWriter.drawFragment directly. */
+public fun pdfLayoutPlan(pages: Array<PdfLayoutPage>): PdfLayoutPlan {
+    demand(pages.size > 0L, "empty PDF layout")
+    val issues = ArrayList<PdfLayoutIssue>()
+    val seen = HashMap<Long, Boolean>()
+    var paragraph: ParagraphInput? = None
+    var consumed = 0L
+    var ordinal = 0L
+    for (page in pages) {
+        page.size.validate()
+        for (block in page.blocks) {
+            val origin = block.origin
+            demand(
+                origin.x.toFloat().isFinite() && origin.y.toFloat().isFinite(),
+                "invalid PDF block origin"
+            )
+            val f = block.fragment.layout
+            if (paragraph?.stamp != Some(f.stamp)) {
+                demand(
+                    consumed == (paragraph?.text?.byteLength ?: 0L),
+                    "unfinished paragraph in PDF plan"
+                )
+                demand(seen[f.stamp.paragraphId] == None, "repeated paragraph or mixed revisions")
+                seen[f.stamp.paragraphId] = true
+                paragraph = Some(f.input)
+                consumed = 0L
+                ordinal = 0L
+            }
+            demand(
+                f.input === paragraph!! && f.consumed.start == consumed,
+                "stale or discontinuous fragment"
+            )
+            demand(
+                f.lines.size > 0L && f.lines[0L].lineOrdinal == ordinal,
+                "missing or repeated lines"
+            )
+            consumed = f.consumed.end
+            ordinal += f.lines.size
+            for (issue in block.fragment.issues)
+                issues.add(issue)
+        }
+    }
+    demand(consumed == (paragraph?.text?.byteLength ?: 0L), "unfinished last paragraph in PDF plan")
+    return PdfLayoutPlan(pages, issues.toArray())
+}
+
+/** Convert the final checkpoint chain, never the discarded trial fragments. */
+public fun planPdfLayout(
+    expected: SourceStamp,
+    pagination: Pagination,
+    sizes: Array<PdfPageSize>,
+    columns: Array<PdfColumn>
+): PdfLayoutPlan {
+    demand(pagination.complete && pagination.pages.size > 0L, "unfinished layout pagination")
+    val blocks = Array<ArrayList<PdfBlock>>(sizes.size) { _ -> ArrayList<PdfBlock>() }
+    var lastRegion = -1L
+    var lastPage = -1L
+    for (part in pagination.pages) {
+        val index = part.regionIndex
+        demand(index > lastRegion && index < columns.size, "missing or unordered PDF column")
+        val column = columns[index]
+        demand(
+            column.page >= 0L && column.page >= lastPage && column.page < sizes.size,
+            "invalid PDF page order"
+        )
+        val f = part.fragment
+        demand(f.lines.size > 0L, "empty committed column")
+        demand(
+            part.start.offset ==
+                f.consumed.start &&
+                part.start.lineOrdinal ==
+                f.lines[0L].lineOrdinal,
+            "column start does not match the committed snapshot"
+        )
+        demand((part.next?.offset ?: f.input.text.byteLength) == f.consumed.end, "stale column end")
+        blocks[column.page].add(PdfBlock(pdfFragment(expected, f), column.origin))
+        lastRegion = index
+        lastPage = column.page
+    }
+    return pdfLayoutPlan(
+        Array<PdfLayoutPage>(sizes.size) { i -> PdfLayoutPage(sizes[i], blocks[i].toArray()) }
+    )
+}
