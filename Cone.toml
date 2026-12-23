@@ -5,6 +5,7 @@ members = [
     "src/scoop.pdf",
     "src/scoop.pdf.writer",
     "src/scoop.pdf.reader",
+    "src/scoop.pdf.ui",
 ]
 
 [registry]

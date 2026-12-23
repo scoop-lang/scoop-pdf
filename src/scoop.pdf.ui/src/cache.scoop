@@ -1,0 +1,75 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.pdf.reader.*
+
+internal struct TileKey(
+    val index: Long,
+    val turn: PdfTurn,
+    val scale: Double,
+    val region: PdfPixelRect
+)
+
+internal class Tile(val key: TileKey, val image: Image, val bytes: Long)
+
+/** Owned by the UI thread. A tile never borrows the reader's buffer. */
+internal class RasterCache(private val limit: Long) : Closeable {
+    private val tiles = ArrayList<Tile>()
+    private var used = 0L
+    fun get(key: TileKey): Image? {
+        for (i in 0L..<tiles.size) {
+            val tile = tiles[i]
+            if (tile.key == key) {
+                tiles.removeAt(i)
+                tiles.add(tile)
+                return Some(tile.image)
+            }
+        }
+        return None
+    }
+    private fun drop() {
+        val item = tiles[0L]
+        tiles.removeAt(0L)
+        used -= item.bytes
+        item.image.close()
+    }
+    fun insert(key: TileKey, raster: PdfRaster) {
+        if (presentValue(get(key))) return
+        val bytes = raster.width.toLong() * raster.height.toLong() * 4L
+        requireView(
+            bytes <= limit && raster.region == key.region && raster.pageIndex == key.index,
+            "unexpected PDF tile"
+        )
+        while (used > limit - bytes)
+            drop()
+        val image = Image
+            .fromPixels(
+                raster.width,
+                raster.height,
+                raster.pixels,
+                PixelFormat.Bgra8,
+                PixelAlpha.Opaque,
+                Some(raster.rowBytes)
+            )
+        tiles.add(Tile(key, image, bytes))
+        used += bytes
+    }
+    public override fun close() {
+        while (tiles.size > 0L)
+            drop()
+    }
+}
+
+internal class PageState(val index: Long) : Closeable {
+    var measured = false
+    var loading = false
+    var failed = false
+    var textFailed = false
+    var text: PdfTextPage? = None
+    var semantic: AccessiblePage? = None
+    public override fun close() {
+        semantic?.close()
+        semantic = None
+        text = None
+    }
+}

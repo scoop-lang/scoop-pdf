@@ -1,0 +1,166 @@
+package scoop.examples.pdf.viewer
+
+import scoop.graphics.*
+import scoop.pdf.reader.*
+import scoop.pdf.ui.*
+import scoop.platform.fs.Path
+import scoop.platform.fs.readAllBytes
+import scoop.surface.*
+import scoop.ui.*
+import scoop.window.*
+
+private class Demo(val input: Array<Byte>, val test: Boolean) {
+    var window: Window? = None
+    var finished = false
+}
+
+private class Viewer(scope: ComponentScope, private val demo: Demo) : Component(scope) {
+    public override fun render(): View = element(
+        demo,
+        { props, mount -> Pages(props.value, mount) }
+    )
+}
+
+private class Pages(private val demo: Demo, scope: ComponentScope) : Element<Unit>(scope) {
+    private val area = scope.createArea(focusable = true)
+    private val focus = scope.focusTarget(area)
+    private val view = scope.pdfView(area, focus) { error -> throw error }
+    private var phase = 0
+    public override fun onMount() {
+        view.open(demo.input)
+        if (demo.test) view.open(demo.input)
+        scope
+            .resource {
+                ShortcutScope(
+                    scope.input,
+                    [
+                        shortcutBinding(
+                            ShortcutChord(ShortcutKey.Logical(LogicalKey.Character("r"))),
+                            { rotate() }
+                        ),
+                        shortcutBinding(
+                            ShortcutChord(ShortcutKey.Logical(LogicalKey.Character("f"))),
+                            { view.fitWidth() }
+                        ),
+                        shortcutBinding(
+                            ShortcutChord(ShortcutKey.Logical(LogicalKey.Character("="))),
+                            { view.zoomAt(1.25, Point(180.0, 180.0)) }
+                        ),
+                        shortcutBinding(
+                            ShortcutChord(ShortcutKey.Logical(LogicalKey.Character("-"))),
+                            { view.zoomAt(0.8, Point(180.0, 180.0)) }
+                        )
+                    ]
+                )
+            }
+    }
+    private fun rotate() {
+        view
+            .rotate(
+                when (view.turn) {
+                    case R0 -> PdfTurn.R90
+                    case R90 -> PdfTurn.R180
+                    case R180 -> PdfTurn.R270
+                    case R270 -> PdfTurn.R0
+                }
+            )
+    }
+    public override fun update(): UiInvalidation = UiInvalidation.Layout
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(
+        LayoutMetrics(
+            constraints
+                .constrain(Size(constraints.maxWidth ?: 720.0, constraints.maxHeight ?: 760.0))
+        ),
+        Unit
+    )
+    public override fun scene(context: SceneContext, measured: Unit) {
+        val box = Rect(0.0, 0.0, context.size.width, context.size.height)
+        context.place(area, box)
+        context.draw { paint -> paint.canvas.clear(Color(0.21, 0.23, 0.26)) }
+        view.present(context, box)
+        if (demo.test && !view.isLoading) {
+            val app = scope.application.proxy()
+            val step = phase
+            context
+                .onFrameComplete { frame ->
+                    if (frame.submission == FrameSubmission.Accepted)
+                        app
+                            .post { active ->
+                                if (scope.isMounted && step == phase && !view.isLoading)
+                                    scope.dispatch { advance(active) }
+                            }
+                }
+        }
+    }
+    private fun advance(active: ActiveApplication) {
+        when (view.state) {
+            case Ready(val info) -> {
+                if (info.pageCount != 2L) throw IllegalStateException(Some("expected two pages"))
+                if (phase == 0) {
+                    if (!view.selectAll())
+                        throw IllegalStateException(Some("select all unavailable"))
+                    phase = 1
+                    rotate()
+                    view.zoomAt(1.25, Point(100.0, 100.0))
+                } else if (phase == 1) {
+                    val range = view.selection ?:
+                        throw IllegalStateException(Some("selection disappeared"))
+                    if (range.anchor.pageIndex !=
+                        0L ||
+                        range.cursor.pageIndex !=
+                        1L ||
+                        view.turn !=
+                        PdfTurn.R90
+                    )
+                        throw IllegalStateException(Some("cross-page selection changed"))
+                    phase = 2
+                    view.goTo(1L)
+                } else if (phase == 2) {
+                    phase = 3
+                    view.clear()
+                    demo.finished = true
+                    println("PDF view accepted both pages, selection, rotation, zoom and scrolling")
+                    active.requestExit()
+                }
+            }
+
+            case Failed(val e) -> throw e
+            else -> {}
+        }
+    }
+}
+
+fun main(args: Array<String>): Int {
+    if (args.size < 2L || args.size > 3L) {
+        println("scoop run examples/viewer --release -- file.pdf [--self-test]")
+        return 2
+    }
+    val demo = Demo(
+        Path.fromString(args[1L]).readAllBytes(),
+        args.size == 3L && args[2L] == "--self-test"
+    )
+    UiHost { host, active, event ->
+        when (event) {
+            case Resumed -> {
+                val window = active
+                    .createWindow(
+                        windowAttributes {
+                            title = "Scoop PDF"
+                            size = LogicalSize(720.0, 760.0)
+                        }
+                    )
+                demo.window = Some(window)
+                host.attach(window, { mount -> Viewer(mount, demo) })
+            }
+
+            case Window(_, WindowEvent.CloseRequested) -> demo.window?.requestDestroy()
+            else -> {}
+        }
+    }
+        .use { host ->
+            Application(applicationOptions { lastWindowPolicy = LastWindowPolicy.Exit }).run(host)
+        }
+    return if (demo.test && !demo.finished) 1 else 0
+}

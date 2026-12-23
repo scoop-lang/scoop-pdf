@@ -1,0 +1,81 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.pdf.reader.*
+import scoop.ui.text.*
+import scoop.window.*
+
+/** Logical movement uses source boundaries. Only claim a key if its destination is available. */
+internal class PageNavigation(
+    private val lookup: (Long) -> PdfTextPage?,
+    private val full: () -> SelectionRange<PdfPosition>?,
+    private val request: (Long) -> Unit
+) : TextSelectionNavigation<PdfPosition> {
+    private fun next(p: PdfPosition, movement: TextMovement): PdfPosition? {
+        val all = full()
+        if (movement == TextMovement.DocumentStart) return all?.start
+        if (movement == TextMovement.DocumentEnd) return all?.end
+        val current = lookup(p.pageIndex)
+        if (!presentValue(current)) {
+            request(p.pageIndex)
+            return None
+        }
+        val page = current!!
+        val forward = when (movement) {
+            case Forward -> true
+            case WordForward -> true
+            case Right -> true
+            case WordRight -> true
+            case Backward -> false
+            case WordBackward -> false
+            case Left -> false
+            case WordLeft -> false
+            case LineStart -> return page.rangeAt(p, PdfTextUnit.Line)?.start
+            case LineEnd -> return page.rangeAt(p, PdfTextUnit.Line)?.end
+            else -> return None
+        }
+        val word = movement ==
+            TextMovement.WordForward ||
+            movement ==
+            TextMovement.WordBackward ||
+            movement ==
+            TextMovement.WordRight ||
+            movement ==
+            TextMovement.WordLeft
+        val unit = if (word) PdfTextUnit.Word else PdfTextUnit.Grapheme
+        val edge = page
+            .position(p.byteOffset, if (forward) PdfAffinity.Downstream else PdfAffinity.Upstream)
+        val part = page.rangeAt(edge, unit)
+        when (part) {
+            case Some(val r) -> {
+                val to = if (forward) r.end else r.start
+                if (to.byteOffset != p.byteOffset) return Some(to)
+            }
+
+            case None -> {}
+        }
+        val index = if (forward) p.pageIndex + 1L else p.pageIndex - 1L
+        if (index < 0L || index > (all?.end?.pageIndex ?: p.pageIndex)) return None
+        request(index)
+        val other = lookup(index) ?: return None
+        return Some(
+            if (forward)
+                other.position(0L)
+            else
+                other.position(other.text.byteLength, PdfAffinity.Upstream)
+        )
+    }
+
+    public override fun move(
+        selection: TextSelection<PdfPosition>,
+        movement: TextMovement,
+        extend: Boolean,
+        preferredX: Double?,
+        viewport: Rect
+    ): SelectionMove<PdfPosition>? {
+        val to = next(selection.cursor, movement) ?: return None
+        if (to.pageIndex != selection.cursor.pageIndex) request(to.pageIndex)
+        val anchor = if (extend) selection.anchor else to
+        return Some(SelectionMove(TextSelection(anchor, to)))
+    }
+}

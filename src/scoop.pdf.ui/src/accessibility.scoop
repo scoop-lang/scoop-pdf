@@ -1,0 +1,107 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.pdf.reader.*
+import scoop.ui.*
+import scoop.ui.text.*
+import scoop.window.*
+import scoop.window.accessibility.*
+
+/** Each resident text page owns one native snapshot and one semantic node. */
+internal class AccessiblePage(private val page: PdfTextPage, private val scope: ComponentScope) :
+    Closeable {
+    private val snapshot = makeSnapshot(page)
+    private val node = try {
+        scope.semantics(SemanticRole.Text)
+    } catch (e: Throwable) {
+        snapshot.close()
+        throw e
+    }
+    fun update(value: TextSelection<PdfPosition>?) {
+        val local = when (value) {
+            case None -> None
+
+            case Some(val s) -> {
+                val a = project(s.anchor)
+                val b = project(s.cursor)
+                if (a == b && s.cursor.pageIndex != page.pageIndex)
+                    None
+                else
+                    Some(Utf8Selection(a, b))
+            }
+        }
+        node.updateReadOnlyText(snapshot, local)
+    }
+    private fun project(p: PdfPosition): Long {
+        if (p.pageIndex < page.pageIndex) return 0L
+        if (p.pageIndex > page.pageIndex) return page.text.byteLength
+        return p.byteOffset
+    }
+    fun present(context: SceneContext, place: PdfPagePlacement) {
+        context
+            .withState { scene ->
+                scene.concat(place.pageToView)
+                scene
+                    .presentReadOnlyText(
+                        node,
+                        snapshot,
+                        Rect(0.0, 0.0, place.size.width, place.size.height)
+                    )
+            }
+    }
+    public override fun close() {
+        try {
+            node.close()
+        } finally {
+            snapshot.close()
+        }
+    }
+}
+
+private fun makeSnapshot(page: PdfTextPage): ReadOnlyTextSnapshot {
+    val lines = Array<ReadOnlyTextLine>(page.lines.size) { i ->
+        val line = page.lines[i]
+        ReadOnlyTextLine(
+            Utf8Range(line.start, line.end),
+            Utf8Range(line.start, line.visibleEnd),
+            line.end > line.visibleEnd
+        )
+    }
+    val shapes = ArrayList<ReadOnlyTextFragment>()
+    for (part in page.fragments) {
+        if (part.lineIndex < 0L || part.lineIndex >= lines.size) continue
+        val area = lines[part.lineIndex].visibleRange
+        if (part.start < area.start || part.end > area.end || part.start >= part.end) continue
+        if (!page.index.isGrapheme(part.start) || !page.index.isGrapheme(part.end)) continue
+        shapes
+            .add(
+                ReadOnlyTextFragment(
+                    Utf8Range(part.start, part.end),
+                    part.lineIndex,
+                    part.quad.contour(),
+                    if (part.rtl) TextDirection.Rtl else TextDirection.Ltr
+                )
+            )
+    }
+    val carets = ArrayList<ReadOnlyTextCaret>()
+    for (offset in page.index.graphemes) {
+        val edge = page.caret(page.position(offset)) ?: continue
+        val a = edge.start
+        val b = edge.end
+        carets
+            .add(
+                ReadOnlyTextCaret(
+                    TextPosition(offset),
+                    Quad(
+                        Point(a.x, a.y),
+                        Point(a.x + 1.0, a.y),
+                        Point(b.x + 1.0, b.y),
+                        Point(b.x, b.y)
+                    )
+                        .bounds
+                )
+            )
+    }
+    return readOnlyTextSnapshot(page.text, lines, shapes.toArray(), carets.toArray())
+}

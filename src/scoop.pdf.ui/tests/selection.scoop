@@ -1,0 +1,185 @@
+package scoop.pdf.ui
+
+import scoop.compiler.includeBytes
+import scoop.graphics.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.platform.concurrent.*
+import scoop.test.*
+import scoop.ui.text.*
+import scoop.window.*
+
+private fun example(): Array<Byte> = includeBytes("data/registry-text-output.pdf")
+
+private class ReadProbe {
+    var changes = 0
+    var result = ""
+    var done = false
+    var page: PdfTextPage? = None
+    var background = false
+}
+
+@Test
+private class PdfSelectionTest {
+    @Test
+    fun hitAcrossCommittedScenes() {
+        val page = openPdf(example()).use { doc -> doc.textPage(0L) }
+        val place = PdfPagePlacement(
+            0L,
+            PdfPageSize(300.0, 180.0),
+            Point(35.0, 20.0),
+            1.5,
+            PdfTurn.R90
+        )
+        val s = page.position(6L)
+        val range = SelectionRange(s, page.position(12L))
+        val loading = SelectionScene(9L, [PageHit(place, None, true)])
+        val point = place.viewPoint(PdfPoint(60.0, 35.0))
+        when (loading.hitTest(point, false)) {
+            case Pending -> {}
+            else -> fail(Some("a loading page must report Pending"))
+        }
+        loading.close()
+        assertFailsWith<IllegalStateException> { loading.quads(range, place.bounds) }
+        val frame = SelectionScene(9L, [PageHit(place, Some(page), false)])
+        val shapes = frame.quads(range, place.bounds)
+        assertTrue(shapes.size > 0L)
+        val box = shapes[0L].bounds
+        val middle = Point(box.x + box.width * 0.5, box.y + box.height * 0.5)
+        when (frame.hitTest(middle, false)) {
+            case Hit(val position) -> {
+                val word = frame.rangeAt(position, SelectionUnit.Word)!!
+                assertEquals("office", page.slice(PdfRange(word.start, word.end)))
+            }
+
+            else -> fail(Some("rotated word has no hit"))
+        }
+        when (frame.hitTest(Point(0.0, 0.0), false)) {
+            case Miss -> {}
+            else -> fail(Some("page gap has no text"))
+        }
+        frame.close()
+    }
+    @Test
+    fun reverseSelectionAndIdentity() {
+        openPdf(example())
+            .use { doc ->
+                val a = doc.textPage(0L)
+                val b = doc.textPage(1L)
+                val probe = ReadProbe()
+                val target = ViewTarget(
+                    { range, complete ->
+                        complete(SelectionTextResult.Ready(doc.copy(range)))
+                        ReadTicket()
+                    },
+                    { probe.changes += 1 }
+                )
+                target.reset(Some(doc.id), true)
+                target.first = Some(a.position(0L))
+                target.last = Some(b.position(b.text.byteLength))
+                val left = a.position(6L)
+                val right = b.position(6L)
+                assertTrue(target.setSelection(Some(TextSelection(right, left))))
+                assertTrue(
+                    !target.setSelection(Some(TextSelection(b.position(6L), a.position(6L))))
+                )
+                assertEquals(1, probe.changes)
+                assertEquals(0, target.compare(left, a.position(6L, PdfAffinity.Upstream)))
+                val ticket = target
+                    .readText(SelectionRange(left, right)) { value ->
+                        when (value) {
+                            case Ready(val text) -> probe.result = text
+                            else -> fail(Some("expected selected text"))
+                        }
+                    }
+                ticket.close()
+                assertEquals("office 是\nSecond", probe.result)
+                val revision = target.contentRevision
+                openPdf(example())
+                    .use { other ->
+                        target.reset(Some(other.id), false)
+                        assertTrue(revision != target.contentRevision)
+                        assertTrue(!target.canCopy)
+                        assertFailsWith<IllegalArgumentException> {
+                            target.setSelection(Some(TextSelection(left, right)))
+                        }
+                    }
+            }
+    }
+    @Test
+    fun keyboardAndGraphemes() {
+        openPdf(example())
+            .use { doc ->
+                val first = doc.textPage(0L)
+                val page = doc.textPage(1L)
+                val start = first.position(0L)
+                val end = page.position(page.text.byteLength)
+                val move = PageNavigation(
+                    { i -> if (i == 0L) Some(first) else Some(page) },
+                    { Some(SelectionRange(start, end)) },
+                    { _ -> Unit }
+                )
+                val rect = Rect(0.0, 0.0, 500.0, 600.0)
+                val previous = move
+                    .move(TextSelection(start, end), TextMovement.Backward, true, None, rect)!!
+                    .selection
+                assertEquals(7L, previous.cursor.byteOffset)
+                assertEquals(0L, previous.anchor.pageIndex)
+                val right = first.position(first.text.byteLength)
+                val next = move
+                    .move(TextSelection(right, right), TextMovement.Forward, false, None, rect)!!
+                    .selection
+                assertEquals(1L, next.cursor.pageIndex)
+                assertEquals(0L, next.cursor.byteOffset)
+            }
+    }
+    @Test
+    fun ownedRasterAndEviction() {
+        openPdf(example())
+            .use { doc ->
+                val cache = RasterCache(4096L)
+                val a = TileKey(0L, PdfTurn.R0, 1.0, PdfPixelRect(0, 0, 32, 32))
+                val b = TileKey(0L, PdfTurn.R0, 1.0, PdfPixelRect(32, 0, 32, 32))
+                cache.insert(a, doc.render(0L, PdfRenderRequest(1.0, region = Some(a.region))))
+                val old = cache.get(a)!!
+                cache.insert(b, doc.render(0L, PdfRenderRequest(1.0, region = Some(b.region))))
+                assertTrue(old.isClosed)
+                assertEquals(32, cache.get(b)!!.width)
+                cache.close()
+                cache.close()
+            }
+    }
+    @Test
+    fun serialPageAccess() {
+        val queue = ReaderQueue()
+        val lock = Mutex()
+        val ready = ConditionVariable(lock)
+        val main = currentThreadId()
+        val probe = ReadProbe()
+        queue
+            .submit(0) { owner ->
+                try {
+                    probe.background = main != currentThreadId()
+                    probe.page = Some(owner.replace(example(), PdfOpenOptions()).textPage(0L))
+                } finally {
+                    lock
+                        .withLock {
+                            probe.done = true;
+                            ready.signal()
+                        }
+                }
+            }
+        lock
+            .withLock {
+                while (!probe.done)
+                    ready.await()
+            }
+        queue.close()
+        queue.close()
+        ready.dispose()
+        lock.dispose()
+        assertTrue(probe.background)
+        assertEquals("First office 是", probe.page!!.text)
+        assertFailsWith<IllegalStateException> { queue.submit(0) { _ -> Unit } }
+    }
+}

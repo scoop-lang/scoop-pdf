@@ -63,7 +63,8 @@ jobs:
         name: Install desktop link dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y zstd pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev
+          sudo apt-get install -y zstd pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev xvfb xauth dbus-x11 libegl-mesa0 libgl1-mesa-dri
+          python -m pip install --only-binary=":all:" pymupdf==1.28.0
       - name: Build and test against this checkout
         working-directory: project
         run: python .github/scripts/workspace.py test --target ${{ matrix.target }} --ui ../ui

@@ -1,0 +1,256 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.reader.*
+import scoop.ui.text.*
+import scoop.window.*
+
+/** Geometric state belongs to a submitted scene, never to the in-flight worker. */
+internal class PageHit(
+    val placement: PdfPagePlacement,
+    val page: PdfTextPage?,
+    val loading: Boolean
+)
+
+internal fun comparePositions(a: PdfPosition, b: PdfPosition): Int {
+    requireView(a.documentId === b.documentId, "PDF positions belong to different documents")
+    if (a.pageIndex < b.pageIndex) return -1
+    if (a.pageIndex > b.pageIndex) return 1
+    if (a.byteOffset < b.byteOffset) return -1
+    if (a.byteOffset > b.byteOffset) return 1
+    return 0
+}
+
+internal fun PdfQuad.contour(): Quad = Quad(
+    Point(p0.x, p0.y),
+    Point(p1.x, p1.y),
+    Point(p2.x, p2.y),
+    Point(p3.x, p3.y)
+)
+
+internal class SelectionScene(
+    public override val contentRevision: Long,
+    private val pages: Array<PageHit>
+) : TextSelectionFrame<PdfPosition> {
+    private var closed = false
+    private fun checkOpen() {
+        if (closed) throw IllegalStateException(Some("closed PDF selection frame"))
+    }
+    public override fun close() {
+        closed = true
+    }
+    public override fun hitTest(point: Point, nearest: Boolean): SelectionHit<PdfPosition> {
+        checkOpen()
+        var best: PageHit? = None
+        var cost = Double.MAX_VALUE
+        for (item in pages) {
+            val r = item.placement.bounds
+            if (r.contains(point)) {
+                best = Some(item)
+                break
+            }
+            if (!nearest) continue
+            val dx = max(0.0, max(r.x - point.x, point.x - r.x - r.width))
+            val dy = max(0.0, max(r.y - point.y, point.y - r.y - r.height))
+            val distance = dx * dx + dy * dy
+            if (distance < cost) {
+                best = Some(item)
+                cost = distance
+            }
+        }
+        val hit = best ?: return SelectionHit.Miss
+        val text = hit.page ?: return if (hit.loading) SelectionHit.Pending else SelectionHit.Miss
+        val local = hit.placement.pagePoint(point)
+        val p = text.hitTest(local, if (nearest) PdfHitMode.Nearest else PdfHitMode.Strict) ?:
+            return SelectionHit.Miss
+        return SelectionHit.Hit(p)
+    }
+    public override fun rangeAt(position: PdfPosition, unit: SelectionUnit): SelectionRange<
+        PdfPosition
+    >? {
+        checkOpen()
+        val kind = when (unit) {
+            case Grapheme -> PdfTextUnit.Grapheme
+            case Word -> PdfTextUnit.Word
+            case Line -> PdfTextUnit.Line
+        }
+        for (item in pages) {
+            if (item.placement.pageIndex != position.pageIndex) continue
+            val page = item.page ?: return None
+            val r = page.rangeAt(position, kind) ?: return None
+            return Some(SelectionRange(r.start, r.end))
+        }
+        return None
+    }
+    public override fun caret(position: PdfPosition): Rect? {
+        checkOpen()
+        for (item in pages) {
+            val place = item.placement
+            if (place.pageIndex != position.pageIndex) continue
+            val page = item.page ?: return None
+            val edge = page.caret(position) ?: return None
+            val a = place.viewPoint(edge.start)
+            val b = place.viewPoint(edge.end)
+            return Some(
+                Rect(
+                    min(a.x, b.x),
+                    min(a.y, b.y),
+                    max(1.0, abs(a.x - b.x)),
+                    max(1.0, abs(a.y - b.y))
+                )
+            )
+        }
+        return None
+    }
+    public override fun quads(range: SelectionRange<PdfPosition>, visible: Rect): Array<Quad> {
+        checkOpen()
+        val output = ArrayList<Quad>()
+        val r = PdfRange(range.start, range.end)
+        for (item in pages) {
+            val page = item.page ?: continue
+            val place = item.placement
+            val clip = overlap(visible, place.bounds) ?: continue
+            for (q in page.quads(r)) {
+                val outline = place.pageToView.map(q.contour())
+                clipOverlay(outline, clip, output)
+            }
+        }
+        return output.toArray()
+    }
+}
+
+internal class ReadTicket : Closeable {
+    val canceled = AtomicInt(0)
+    public override fun close() {
+        canceled.store(1)
+    }
+}
+
+internal class ViewTarget(
+    private val read: (PdfRange, (SelectionTextResult) -> Unit) -> Closeable,
+    private val change: () -> Unit
+) : TextSelectionTarget<PdfPosition> {
+    private var endpoints: TextSelection<PdfPosition>? = None
+    private var revision = 0L
+    private var identity: PdfDocumentId? = None
+    private var copyAllowed = false
+    var first: PdfPosition? = None
+    var last: PdfPosition? = None
+    var empty = false
+    public override val selection: TextSelection<PdfPosition>? get() = endpoints
+    public override val contentRevision: Long get() = revision
+    public override val canCopy: Boolean get() = copyAllowed && !empty
+    fun reset(id: PdfDocumentId?, allowed: Boolean) {
+        revision += 1L
+        identity = id
+        copyAllowed = allowed
+        endpoints = None
+        first = None
+        last = None
+        empty = false
+    }
+    public override fun compare(a: PdfPosition, b: PdfPosition): Int {
+        requireView(
+            a.documentId === (identity ?: throw IllegalStateException(Some("PDF is not open"))),
+            "obsolete PDF position"
+        )
+        return comparePositions(a, b)
+    }
+    public override fun setSelection(value: TextSelection<PdfPosition>?): Boolean {
+        when (value) {
+            case Some(val pair) -> compare(pair.anchor, pair.cursor)
+            case None -> {}
+        }
+        when (value) {
+            case None -> if (!presentValue(endpoints)) return false
+            case Some(val s) ->
+                when (endpoints) {
+                    case None -> {}
+                    case Some(val old) ->
+                        if (compare(s.anchor, old.anchor) ==
+                            0 &&
+                            compare(s.cursor, old.cursor) ==
+                            0 &&
+                            s.anchor.affinity ==
+                            old.anchor.affinity &&
+                            s.cursor.affinity ==
+                            old.cursor.affinity
+                        )
+                            return false
+                }
+        }
+        endpoints = value
+        change()
+        return true
+    }
+    public override fun fullRange(): SelectionRange<PdfPosition>? {
+        if (empty) return None
+        val start = first ?: return None
+        val end = last ?: return None
+        if (compare(start, end) == 0) return None
+        return Some(SelectionRange(start, end))
+    }
+    public override fun readText(
+        range: SelectionRange<PdfPosition>,
+        complete: (SelectionTextResult) -> Unit
+    ): Closeable {
+        if (!canCopy || compare(range.start, range.end) >= 0) {
+            complete(SelectionTextResult.Unavailable)
+            return ReadTicket()
+        }
+        return read(PdfRange(range.start, range.end), complete)
+    }
+}
+
+internal fun <T> presentValue(value: T?): Boolean = when (value) {
+    case Some(_) -> true
+    case None -> false
+}
+
+private fun signed(p: Point, clip: Rect, side: Int): Double = when (side) {
+    case 0 -> p.x - clip.x
+    case 1 -> clip.x + clip.width - p.x
+    case 2 -> p.y - clip.y
+    else -> clip.y + clip.height - p.y
+}
+
+/** A rotated contour may cross two page edges. Do not stretch its bounding box across the gap. */
+internal fun clipOverlay(q: Quad, clip: Rect, out: ArrayList<Quad>) {
+    val box = q.bounds
+    val cut = overlap(box, clip) ?: return
+    if (cut == box) {
+        out.add(q);
+        return
+    }
+    var poly = [q.p0, q.p1, q.p2, q.p3]
+    for (side in 0..<4) {
+        if (poly.size < 3L) return
+        val next = ArrayList<Point>()
+        var previous = poly[poly.size - 1L]
+        var distance = signed(previous, clip, side)
+        for (p in poly) {
+            val d = signed(p, clip, side)
+            if ((distance < 0.0) != (d < 0.0)) {
+                val ratio = distance / (distance - d)
+                next
+                    .add(
+                        Point(
+                            previous.x + (p.x - previous.x) * ratio,
+                            previous.y + (p.y - previous.y) * ratio
+                        )
+                    )
+            }
+            if (d >= 0.0) next.add(p)
+            previous = p
+            distance = d
+        }
+        poly = next.toArray()
+    }
+    if (poly.size == 4L)
+        out.add(Quad(poly[0L], poly[1L], poly[2L], poly[3L]))
+    else if (poly.size >= 3L) {
+        for (i in 2L..<poly.size)
+            out.add(Quad(poly[0L], poly[i - 1L], poly[i], poly[i]))
+    }
+}

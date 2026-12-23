@@ -1,0 +1,612 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.platform.concurrent.currentThreadId
+import scoop.surface.*
+import scoop.ui.*
+import scoop.ui.text.*
+import scoop.window.*
+
+/** Pixels per scene point, gap in scene points and limits for the resident UI data. */
+public struct PdfViewOptions(
+    val density: Double = 1.0,
+    val pageGap: Double = 16.0,
+    val tileSize: Int = 512,
+    val maxRasterBytes: Long = 100663296L,
+    val retainedTextPages: Long = 8L,
+    val annotations: Boolean = false,
+    val accessibility: Boolean = true
+)
+
+public struct PdfViewInfo(
+    val documentId: PdfDocumentId,
+    val pageCount: Long,
+    val permissions: PdfPermissions
+)
+
+public enum PdfViewState {
+    Empty, Opening, Ready(PdfViewInfo), Failed(Throwable), Closed
+}
+
+private struct OpenResult(val info: PdfViewInfo, val initial: PdfPageSize)
+
+private struct PageResult(val size: PdfPageSize, val text: PdfTextPage?, val error: Throwable?)
+
+/** Attach to an existing focus target. The component owns the view and its event registrations. */
+public fun ComponentScope.pdfView(
+    area: InputArea,
+    focus: FocusTarget,
+    options: PdfViewOptions = PdfViewOptions(),
+    onError: (Throwable) -> Unit
+): PdfView {
+    requireView(
+        options.density.isFinite() &&
+            options.density >
+            0.0 &&
+            options.pageGap.isFinite() &&
+            options.pageGap >=
+            0.0 &&
+            options.tileSize >=
+            64 &&
+            options.tileSize <=
+            2048 &&
+            options.retainedTextPages >=
+            2L &&
+            options.maxRasterBytes >=
+            options.tileSize.toLong() *
+            options.tileSize.toLong() *
+            16L,
+        "invalid PDF view options"
+    )
+    return resource { PdfView(this, area, focus, options, onError) }
+}
+
+/** A UI-thread controller. All PDF operations are enqueued on its reader thread. */
+public class PdfView internal constructor(
+    private val scope: ComponentScope,
+    area: InputArea,
+    focus: FocusTarget,
+    private val options: PdfViewOptions,
+    private val onError: (Throwable) -> Unit
+) : Closeable {
+    private val thread = currentThreadId()
+    private val proxy = scope.application.proxy()
+    private var status = PdfViewState.Empty
+    private var generation = 0L
+    private var viewRevision = 0L
+    private var closed = false
+    private var opened: PdfViewInfo? = None
+    private var stack: PageStack? = None
+    private val pages = ArrayList<PageState>()
+    private val images = RasterCache(options.maxRasterBytes)
+    private val pending = ArrayList<TileKey>()
+    private val failed = ArrayList<TileKey>()
+    private val target = ViewTarget(
+        { range, complete -> readRange(range, complete) },
+        { selectionChanged() }
+    )
+    private val navigation: TextSelectionNavigation<PdfPosition> = PageNavigation(
+        { i -> textPage(i) },
+        { target.fullRange() },
+        { i -> navigate(i) }
+    )
+    private val controller = scope
+        .textSelection(
+            area, focus, target,
+            TextSelectionOptions(
+                onGeometryNeeded = { _ -> scope.requestFrame() },
+                scrollBy = { step -> scrollBy(step) }
+            ),
+            Some(navigation), onError
+        )
+    private val wheel = area
+        .scope
+        .addDefaultAction { context, event ->
+            if (!closed && context.phase == RoutedPhase.Default && !context.defaultPrevented) {
+                when (event) {
+                    case Pointer(InputPointerEvent.Wheel(_, _, _, _)) ->
+                        context
+                            .consumeScroll(36.0) { delta ->
+                                val used = scrollBy(Point(-delta.x, -delta.y))
+                                Point(-used.x, -used.y)
+                            }
+                    else -> {}
+                }
+            }
+        }
+    private val queue = ReaderQueue()
+
+    public val state: PdfViewState get() = status
+    /** Includes outstanding page measurements and raster requests for this view. */
+    public val isLoading: Boolean
+        get() {
+            checkThread()
+            if (closed) return false
+            when (status) {
+                case Opening -> return true
+                else -> {}
+            }
+            if (pending.size > 0L) return true
+            for (page in pages)
+                if (page.loading) return true
+            return false
+        }
+    public val selection: TextSelection<PdfPosition>? get() = target.selection
+    public val zoom: Double get() = stack?.zoom ?: 1.0
+    public val turn: PdfTurn get() = stack?.turn ?: PdfTurn.R0
+    public val scrollOffset: Point get() = stack?.offset ?: Point(0.0, 0.0)
+
+    private fun checkThread() {
+        if (currentThreadId() != thread)
+            throw IllegalStateException(Some("PDF view belongs to its UI thread"))
+    }
+    private fun checkOpen() {
+        checkThread()
+        if (closed) throw IllegalStateException(Some("closed PDF view"))
+    }
+    private fun deliver(id: Long, action: () -> Unit) {
+        proxy
+            .post { _ ->
+                if (!closed && id == generation && scope.isMounted)
+                    scope.dispatch { if (!closed && id == generation) action() }
+            }
+    }
+    private fun <T> submit(
+        priority: Int,
+        job: (ReaderOwner) -> T,
+        done: (T) -> Unit,
+        fail: (Throwable) -> Unit
+    ) {
+        val id = generation
+        queue
+            .submit(priority) { owner ->
+                try {
+                    val value = job(owner)
+                    deliver(id) { done(value) }
+                } catch (e: Throwable) {
+                    deliver(id) { fail(e) }
+                }
+            }
+    }
+
+    /** The supplied immutable input is retained until the worker has copied it. */
+    public fun open(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()) {
+        checkOpen()
+        reset()
+        status = PdfViewState.Opening
+        submit(
+            0,
+            { owner ->
+                val doc = owner.replace(bytes, options)
+                val info = PdfViewInfo(doc.id, doc.pageCount, doc.permissions)
+                val estimate = if (doc.pageCount == 0L)
+                    PdfPageSize(612.0, 792.0)
+                else
+                    try {
+                        doc.pageInfo(0L).size
+                    } catch (_: PdfException) {
+                        PdfPageSize(612.0, 792.0)
+                    }
+                OpenResult(info, estimate)
+            },
+            { result ->
+                val info = result.info
+                opened = Some(info)
+                stack = Some(PageStack(info.pageCount, result.initial, this.options.pageGap))
+                target
+                    .reset(
+                        Some(info.documentId),
+                        info.permissions.extractText && info.permissions.copy
+                    )
+                status = PdfViewState.Ready(info)
+                controller.refresh()
+                if (info.pageCount > 0L && info.permissions.extractText) {
+                    ensurePage(0L)
+                    if (info.pageCount > 1L) ensurePage(info.pageCount - 1L)
+                }
+            },
+            { error ->
+                status = PdfViewState.Failed(error)
+                scope.requestFrame()
+                onError(error)
+            }
+        )
+    }
+
+    private fun reset() {
+        generation += 1L
+        viewRevision += 1L
+        queue.discardFrom(0)
+        opened = None
+        stack = None
+        pending.clear()
+        failed.clear()
+        target.reset(None, false)
+        controller.refresh()
+        for (page in pages)
+            page.close()
+        pages.clear()
+        images.close()
+    }
+    public fun clear() {
+        checkOpen()
+        reset()
+        status = PdfViewState.Empty
+        submit(0, { owner -> owner.close() }, { _ -> Unit }, onError)
+    }
+    private fun changed() {
+        viewRevision += 1L
+        pending.clear()
+        failed.clear()
+        queue.discardFrom(3)
+        scope.requestFrame()
+    }
+    public fun goTo(index: Long) {
+        checkOpen()
+        val layout = stack ?: throw IllegalStateException(Some("no open PDF"))
+        layout.go(index)
+        changed()
+    }
+    public fun scrollBy(delta: Point): Point {
+        checkOpen()
+        val layout = stack ?: return Point(0.0, 0.0)
+        val moved = layout.scroll(delta)
+        if (moved != Point(0.0, 0.0)) changed()
+        return moved
+    }
+    /** Multiplies the current zoom, keeping the supplied scene point fixed when scrolling permits it. */
+    public fun zoomAt(factor: Double, point: Point) {
+        checkOpen()
+        val layout = stack ?: return
+        layout.change(layout.zoom * factor, layout.turn, point)
+        changed()
+    }
+    public fun rotate(rotation: PdfTurn) {
+        checkOpen()
+        val layout = stack ?: return
+        val box = layout.viewport
+        layout
+            .change(layout.zoom, rotation, Point(box.x + box.width * 0.5, box.y + box.height * 0.5))
+        changed()
+    }
+    public fun fitWidth() {
+        checkOpen()
+        stack?.fit()
+        changed()
+    }
+    public fun setSelection(value: TextSelection<PdfPosition>?): Boolean {
+        checkOpen()
+        return controller.setSelection(value)
+    }
+    public fun copy(): Boolean {
+        checkOpen();
+        return controller.execute(TextEditCommand.Copy)
+    }
+    public fun selectAll(): Boolean {
+        checkOpen();
+        return controller.execute(TextEditCommand.SelectAll)
+    }
+
+    private fun readRange(range: PdfRange, complete: (SelectionTextResult) -> Unit): Closeable {
+        val ticket = ReadTicket()
+        submit(
+            1,
+            { owner ->
+                if (ticket.canceled.load() != 0)
+                    PdfCopiedText("", false)
+                else
+                    owner.get().readRange(range)
+            },
+            { result ->
+                if (ticket.canceled.load() == 0) {
+                    if (result.hasContent)
+                        complete(SelectionTextResult.Ready(result.text))
+                    else {
+                        complete(SelectionTextResult.Unavailable)
+                        val all = target.fullRange()
+                        when (all) {
+                            case Some(val r) ->
+                                if (comparePositions(range.start, r.start) ==
+                                    0 &&
+                                    comparePositions(range.end, r.end) ==
+                                    0
+                                ) {
+                                    target.empty = true
+                                    controller.refresh()
+                                }
+                            case None -> {}
+                        }
+                    }
+                }
+            },
+            { e -> if (ticket.canceled.load() == 0) complete(SelectionTextResult.Failed(e)) }
+        )
+        return ticket
+    }
+
+    private fun selectionChanged() {
+        for (page in pages)
+            page.semantic?.update(target.selection)
+        scope.requestFrame()
+    }
+
+    private fun pageState(index: Long): PageState? {
+        for (entry in pages)
+            if (entry.index == index) return Some(entry)
+        return None
+    }
+    /** Returns the current detached text if loaded. It never opens a native page. */
+    public fun textPage(index: Long): PdfTextPage? {
+        checkOpen()
+        val p = pageState(index) ?: return None
+        return p.text
+    }
+    private fun navigate(index: Long) {
+        val layout = stack ?: return
+        if (index < 0L || index >= layout.count) return
+        ensurePage(index)
+        for (p in layout.visible())
+            if (p.pageIndex == index) return
+        goTo(index)
+    }
+
+    private fun ensurePage(index: Long): PageState {
+        val old = pageState(index)
+        when (old) {
+            case Some(val p) -> return p
+            case None -> {}
+        }
+        val page = PageState(index)
+        pages.add(page)
+        page.loading = true
+        val info = opened!!
+        submit(
+            2,
+            { owner ->
+                val doc = owner.get()
+                val size = doc.pageInfo(index).size
+                if (!doc.permissions.extractText)
+                    PageResult(size, None, None)
+                else
+                    try {
+                        PageResult(size, Some(doc.textPage(index)), None)
+                    } catch (e: Throwable) {
+                        PageResult(size, None, Some(e))
+                    }
+            },
+            { result ->
+                if (pageState(index)?.index == Some(index)) {
+                    page.loading = false
+                    page.measured = true
+                    stack!!.measure(index, result.size)
+                    page.text = result.text
+                    when (result.text) {
+                        case Some(val text) -> {
+                            val start = target.first
+                            val end = target.last
+                            if (index == 0L) target.first = Some(text.position(0L))
+                            if (index + 1L == info.pageCount)
+                                target.last = Some(
+                                    text.position(text.text.byteLength, PdfAffinity.Upstream)
+                                )
+                            if ((!presentValue(start) && presentValue(target.first)) ||
+                                (!presentValue(end) && presentValue(target.last))
+                            )
+                                controller.refresh()
+                            if (info.permissions.accessibility &&
+                                options.accessibility &&
+                                text.status ==
+                                PdfTextStatus.Available &&
+                                text.text.byteLength >
+                                0L
+                            ) {
+                                try {
+                                    val resource = AccessiblePage(text, scope)
+                                    page.semantic = Some(resource)
+                                    resource.update(target.selection)
+                                } catch (error: Throwable) {
+                                    page.semantic?.close()
+                                    page.semantic = None
+                                    onError(error)
+                                }
+                            }
+                        }
+
+                        case None -> {}
+                    }
+                    evictPages()
+                    scope.requestFrame()
+                    when (result.error) {
+                        case Some(val error) -> {
+                            page.textFailed = true
+                            onError(error)
+                        }
+
+                        case None -> {}
+                    }
+                }
+            },
+            { error ->
+                page.loading = false
+                page.failed = true
+                scope.requestFrame()
+                onError(error)
+            }
+        )
+        return page
+    }
+    private fun evictPages() {
+        val layout = stack ?: return
+        if (pages.size <= options.retainedTextPages) return
+        val visible = layout.visible()
+        var i = 0L
+        while (i < pages.size && pages.size > options.retainedTextPages) {
+            val entry = pages[i]
+            var keep = entry.loading
+            for (place in visible)
+                if (place.pageIndex == entry.index) keep = true
+            if (keep)
+                i += 1L
+            else {
+                pages.removeAt(i)
+                entry.close()
+            }
+        }
+    }
+
+    /** Retry failed page and tile loads without reopening the entire file. */
+    public fun retry() {
+        checkOpen()
+        var i = pages.size
+        while (i > 0L) {
+            i -= 1L
+            val page = pages[i]
+            if (page.failed || page.textFailed) {
+                pages.removeAt(i)
+                page.close()
+                ensurePage(page.index)
+            }
+        }
+        changed()
+    }
+
+    private fun finishTile(key: TileKey) {
+        for (i in 0L..<pending.size)
+            if (pending[i] == key) {
+                pending.removeAt(i)
+                return
+            }
+    }
+    private fun requestTile(key: TileKey) {
+        for (item in pending)
+            if (item == key) return
+        for (item in failed)
+            if (item == key) return
+        if (pending.size >= 4L) return
+        pending.add(key)
+        val version = viewRevision
+        val request = PdfRenderRequest(key.scale, key.turn, Some(key.region), options.annotations)
+        submit(
+            3,
+            { owner -> owner.get().render(key.index, request) },
+            { raster ->
+                if (version == viewRevision) {
+                    finishTile(key)
+                    try {
+                        images.insert(key, raster)
+                    } catch (e: Throwable) {
+                        failed.add(key)
+                        onError(e)
+                    }
+                    scope.requestFrame()
+                }
+            },
+            { error ->
+                if (version == viewRevision) {
+                    finishTile(key)
+                    failed.add(key)
+                    scope.requestFrame()
+                    onError(error)
+                }
+            }
+        )
+    }
+
+    private fun paint(canvas: Canvas, hit: PageHit, density: Double) {
+        val place = hit.placement
+        val box = place.bounds
+        val state = pageState(place.pageIndex) ?: return
+        val paper = if (state.failed) Color(1.0, 0.90, 0.90, 1.0) else Color(1.0, 1.0, 1.0, 1.0)
+        canvas.drawRect(box, Paint(paper))
+        if (!state.measured) return
+        val layout = stack!!
+        canvas
+            .withState { isolated ->
+                isolated.clipRect(box, false)
+                for (r in place.tiles(layout.viewport, density, options.tileSize)) {
+                    val key = TileKey(place.pageIndex, place.turn, place.zoom * density, r)
+                    when (images.get(key)) {
+                        case Some(val image) -> {
+                            val dest = Rect(
+                                box.x + r.x.toDouble() / density,
+                                box.y + r.y.toDouble() / density,
+                                r.width.toDouble() / density,
+                                r.height.toDouble() / density
+                            )
+                            isolated.drawImage(image.region(), dest)
+                        }
+
+                        case None -> requestTile(key)
+                    }
+                }
+            }
+    }
+
+    /** Draws only resident images. Missing geometry and tiles are scheduled for a later scene. */
+    public fun present(context: SceneContext, viewport: Rect) {
+        checkOpen()
+        val layout = stack ?: return
+        if (layout.viewport != viewport) {
+            layout.resize(viewport)
+            viewRevision += 1L
+            pending.clear()
+            failed.clear()
+            queue.discardFrom(3)
+        }
+        val visible = layout.visible()
+        val hits = Array<PageHit>(visible.size) { i ->
+            val place = visible[i]
+            val page = ensurePage(place.pageIndex)
+            PageHit(place, page.text, page.loading && opened!!.permissions.extractText)
+        }
+        var density = options.density
+        val edge = options.tileSize
+        val slots = options.maxRasterBytes / (edge.toLong() * edge.toLong() * 4L)
+        var count = 0L
+        for (p in visible)
+            count += p.tiles(viewport, density, edge).size
+        while (count > max(slots, visible.size) && density > 0.0625) {
+            density *= 0.5
+            count = 0L
+            for (p in visible)
+                count += p.tiles(viewport, density, edge).size
+        }
+        val sampling = density
+        context
+            .withState { scene ->
+                scene.clipRect(viewport)
+                scene
+                    .draw { paint ->
+                        for (hit in hits)
+                            paint(paint.canvas, hit, sampling)
+                    }
+                for (hit in hits) {
+                    val entry = pageState(hit.placement.pageIndex) ?: continue
+                    entry.semantic?.present(scene, hit.placement)
+                }
+                controller.present(scene, viewport, SelectionScene(target.contentRevision, hits))
+            }
+    }
+    public override fun close() {
+        checkThread()
+        if (closed) return
+        closed = true
+        generation += 1L
+        status = PdfViewState.Closed
+        try {
+            wheel.close()
+            controller.close()
+            for (page in pages)
+                page.close()
+            pages.clear()
+            images.close()
+            stack = None
+            opened = None
+        } finally {
+            queue.close()
+        }
+    }
+}

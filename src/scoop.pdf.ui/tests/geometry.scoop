@@ -1,0 +1,74 @@
+package scoop.pdf.ui
+
+import scoop.test.*
+import scoop.graphics.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.math.abs
+
+@Test
+private class PdfGeometryTest {
+    @Test
+    fun anchoredRotation() {
+        val size = PdfPageSize(280.0, 150.0)
+        val turns = [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]
+        val expected = [
+            Point(82.5, 167.5),
+            Point(70.0, 92.5),
+            Point(307.5, 80.0),
+            Point(157.5, 317.5)
+        ]
+        for (i in 0L..<4L) {
+            val view = PdfPagePlacement(0L, size, Point(20.0, 30.0), 1.25, turns[i])
+            val source = PdfPoint(50.0, 110.0)
+            assertEquals(expected[i], view.viewPoint(source))
+            val p = view.pagePoint(expected[i])
+            assertTrue(abs(p.x - 50.0) < 0.00001 && abs(p.y - 110.0) < 0.00001)
+        }
+    }
+    @Test
+    fun halfOpenGrid() {
+        val page = PdfPagePlacement(0L, PdfPageSize(513.25, 260.0), Point(10.0, 20.0), 1.0)
+        val tiles = page.tiles(page.bounds, 2.0)
+        assertEquals(6L, tiles.size)
+        assertEquals(PdfPixelRect(1024, 512, 3, 8), tiles[5L])
+        assertEquals(1L, page.tiles(Rect(10.0, 20.0, 256.0, 256.0), 2.0).size)
+        assertEquals(0L, page.tiles(Rect(0.0, 0.0, 10.0, 10.0), 1.0).size)
+        assertFailsWith<IllegalArgumentException> { page.tiles(page.bounds, Double.NaN) }
+    }
+    @Test
+    fun geometryAfterLazyLoad() {
+        val stack = PageStack(4L, PdfPageSize(400.0, 500.0), 20.0)
+        stack.resize(Rect(0.0, 0.0, 240.0, 300.0))
+        stack.go(2L)
+        stack.scroll(Point(10.0, 10.0))
+        val before = stack.placement(2L).origin
+        stack.measure(1L, PdfPageSize(400.0, 600.0))
+        assertEquals(before, stack.placement(2L).origin)
+        val anchor = Point(80.0, 90.0)
+        val point = stack.placement(2L).pagePoint(anchor)
+        stack.change(2.0, PdfTurn.R0, anchor)
+        assertEquals(anchor, stack.placement(2L).viewPoint(point))
+        assertEquals(2L, stack.visible()[0L].pageIndex)
+        assertEquals(Point(0.0, 0.0), stack.scroll(Point(0.0, 0.0)))
+    }
+}
+
+@Test
+private class PdfClipTest {
+    @Test
+    fun rotatedTextStaysInsidePage() {
+        val out = ArrayList<Quad>()
+        val page = Rect(0.0, 0.0, 4.0, 4.0)
+        clipOverlay(
+            Quad(Point(-1.0, 2.0), Point(2.0, -1.0), Point(5.0, 2.0), Point(2.0, 5.0)),
+            page,
+            out
+        )
+        assertEquals(6L, out.size)
+        for (piece in out) {
+            val r = piece.bounds
+            assertTrue(r.x >= 0.0 && r.y >= 0.0 && r.x + r.width <= 4.0 && r.y + r.height <= 4.0)
+        }
+    }
+}

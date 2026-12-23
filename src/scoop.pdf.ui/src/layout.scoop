@@ -1,0 +1,213 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+
+internal fun requireView(ok: Boolean, message: String) {
+    if (!ok) throw IllegalArgumentException(Some(message))
+}
+
+internal fun overlap(a: Rect, b: Rect): Rect? {
+    val x = max(a.x, b.x)
+    val y = max(a.y, b.y)
+    val w = min(a.x + a.width, b.x + b.width) - x
+    val h = min(a.y + a.height, b.y + b.height) - y
+    if (w <= 0.0 || h <= 0.0) return None
+    return Some(Rect(x, y, w, h))
+}
+
+private fun sideways(turn: PdfTurn): Boolean = turn == PdfTurn.R90 || turn == PdfTurn.R270
+
+/** Maps an intrinsically oriented PDF page to local scene points. */
+public class PdfPagePlacement public constructor(
+    public val pageIndex: Long,
+    public val size: PdfPageSize,
+    public val origin: Point,
+    public val zoom: Double,
+    public val turn: PdfTurn = PdfTurn.R0
+) {
+    init {
+        size.validate()
+        requireView(pageIndex >= 0L && zoom.isFinite() && zoom > 0.0, "invalid page placement")
+        requireView(origin.x.isFinite() && origin.y.isFinite(), "invalid page origin")
+    }
+    public val bounds = Rect(
+        origin.x, origin.y,
+        zoom * (if (sideways(turn)) size.height else size.width),
+        zoom * (if (sideways(turn)) size.width else size.height)
+    )
+    public val pageToView: Transform = when (turn) {
+        case R0 -> Transform()
+        case R90 -> Transform(0.0, 1.0, -1.0, 0.0, size.height, 0.0)
+        case R180 -> Transform(-1.0, 0.0, 0.0, -1.0, size.width, size.height)
+        case R270 -> Transform(0.0, -1.0, 1.0, 0.0, 0.0, size.width)
+    }
+        .then(Transform.scale(zoom, zoom))
+        .then(Transform.translation(origin.x, origin.y))
+    public val viewToPage: Transform = pageToView.inverse() ?:
+        throw IllegalArgumentException(Some("singular PDF transform"))
+
+    public fun viewPoint(p: PdfPoint): Point = pageToView.map(Point(p.x, p.y))
+    public fun pagePoint(p: Point): PdfPoint {
+        val q = viewToPage.map(p)
+        return PdfPoint(q.x, q.y)
+    }
+
+    /** Intersection with the global raster grid. Partial edge tiles never extend past the raster. */
+    public fun tiles(viewport: Rect, density: Double, edge: Int = 512): Array<PdfPixelRect> {
+        requireView(
+            density.isFinite() && density > 0.0 && edge >= 16 && edge <= 4096,
+            "invalid tile scale or edge"
+        )
+        val clip = overlap(bounds, viewport) ?: return []
+        val scale = zoom * density
+        val width = ceil((if (sideways(turn)) size.height else size.width) * scale)
+        val height = ceil((if (sideways(turn)) size.width else size.height) * scale)
+        requireView(
+            width > 0.0 && height > 0.0 && max(width, height) <= Int.MAX_VALUE.toDouble(),
+            "raster outside pixel limit"
+        )
+        val block = edge.toLong()
+        val x0 = max(0L, floor((clip.x - bounds.x) * density).toLong()) / block * block
+        val y0 = max(0L, floor((clip.y - bounds.y) * density).toLong()) / block * block
+        val x1 = min(width.toLong(), ceil((clip.x + clip.width - bounds.x) * density).toLong())
+        val y1 = min(height.toLong(), ceil((clip.y + clip.height - bounds.y) * density).toLong())
+        val rows = (y1 - y0 + block - 1L) / block
+        val cols = (x1 - x0 + block - 1L) / block
+        if (rows <= 0L || cols <= 0L) return []
+        requireView(rows <= 16384L / cols, "too many visible tiles")
+        return Array<PdfPixelRect>(rows * cols) { i ->
+            val x = x0 + (i % cols) * block
+            val y = y0 + (i / cols) * block
+            PdfPixelRect(
+                x.toInt(),
+                y.toInt(),
+                min(block, width.toLong() - x).toInt(),
+                min(block, height.toLong() - y).toInt()
+            )
+        }
+    }
+}
+
+/** A vertical stack. Unknown pages have the first page's dimensions until loaded. */
+internal class PageStack(
+    val count: Long,
+    first: PdfPageSize,
+    val gap: Double
+) {
+    private val sizes = MutableArray<PdfPageSize>(count) { _ -> first }
+    private val top = MutableArray<Double>(count + 1L) { _ -> 0.0 }
+    private var wide = 0.0
+    var zoom = 1.0
+    var turn = PdfTurn.R0
+    var offset = Point(0.0, 0.0)
+    var viewport = Rect(0.0, 0.0, 0.0, 0.0)
+    init {
+        rebuild()
+    }
+
+    private fun width(i: Long): Double = (if (sideways(turn)) sizes[i].height else sizes[i].width) *
+        zoom
+    private fun rebuild() {
+        wide = 0.0
+        for (i in 0L..<count) {
+            val h = (if (sideways(turn)) sizes[i].width else sizes[i].height) * zoom
+            top[i + 1L] = top[i] + h + gap
+            wide = max(wide, width(i))
+        }
+    }
+    private fun clamp(x: Double, y: Double) {
+        val height = max(0.0, top[count] - gap - viewport.height)
+        offset = Point(min(max(0.0, wide - viewport.width), max(0.0, x)), min(height, max(0.0, y)))
+    }
+    fun resize(box: Rect) {
+        requireView(
+            box.width.isFinite() &&
+                box.height.isFinite() &&
+                box.x.isFinite() &&
+                box.y.isFinite() &&
+                box.width >=
+                0.0 &&
+                box.height >=
+                0.0,
+            "invalid viewport"
+        )
+        viewport = box
+        clamp(offset.x, offset.y)
+    }
+    fun scroll(delta: Point): Point {
+        requireView(delta.x.isFinite() && delta.y.isFinite(), "non-finite scroll")
+        val last = offset
+        clamp(last.x + delta.x, last.y + delta.y)
+        return Point(offset.x - last.x, offset.y - last.y)
+    }
+    fun go(index: Long) {
+        requireView(index >= 0L && index < count, "page out of range")
+        clamp(offset.x, top[index])
+    }
+    fun at(y: Double): Long {
+        var lo = 0L
+        var hi = count
+        while (lo < hi) {
+            val m = lo + (hi - lo) / 2L
+            if (top[m + 1L] <= y) lo = m + 1L else hi = m
+        }
+        return min(lo, count - 1L)
+    }
+    fun placement(index: Long): PdfPagePlacement {
+        val x = viewport.x + (max(wide, viewport.width) - width(index)) * 0.5 - offset.x
+        return PdfPagePlacement(
+            index,
+            sizes[index],
+            Point(x, viewport.y + top[index] - offset.y),
+            zoom,
+            turn
+        )
+    }
+    fun visible(): Array<PdfPagePlacement> {
+        if (count == 0L || viewport.width <= 0.0 || viewport.height <= 0.0) return []
+        val lo = at(offset.y)
+        val hi = at(offset.y + viewport.height)
+        val result = ArrayList<PdfPagePlacement>()
+        for (i in lo..hi) {
+            val page = placement(i)
+            if (overlap(page.bounds, viewport) != None) result.add(page)
+        }
+        return result.toArray()
+    }
+    fun change(factor: Double, rotation: PdfTurn, anchor: Point) {
+        requireView(
+            factor.isFinite() && factor > 0.0 && anchor.x.isFinite() && anchor.y.isFinite(),
+            "invalid zoom anchor"
+        )
+        if (count == 0L) return
+        val page = at(offset.y + anchor.y - viewport.y)
+        val local = placement(page).pagePoint(anchor)
+        zoom = min(32.0, max(0.05, factor))
+        turn = rotation
+        rebuild()
+        val shifted = placement(page).viewPoint(local)
+        scroll(Point(shifted.x - anchor.x, shifted.y - anchor.y))
+    }
+    fun fit() {
+        if (count == 0L || viewport.width == 0.0) return
+        val index = at(offset.y)
+        change(
+            zoom * viewport.width / width(index),
+            turn,
+            Point(viewport.x + viewport.width * 0.5, viewport.y)
+        )
+    }
+    fun measure(index: Long, size: PdfPageSize) {
+        if (sizes[index] == size) return
+        size.validate()
+        val anchor = at(offset.y)
+        val previous = placement(anchor).origin
+        sizes[index] = size
+        rebuild()
+        val next = placement(anchor).origin
+        scroll(Point(next.x - previous.x, next.y - previous.y))
+    }
+}

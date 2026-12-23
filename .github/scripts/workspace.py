@@ -102,6 +102,52 @@ def test(projects, args, work):
     finally:
         workspace.write_bytes(original)
 
+    if sys.platform == "linux":
+        exercise_examples(driver, projects, work, sdk_args)
+
+
+def exercise_examples(driver, projects, work, sdk_args):
+    """Generate a document, check it with MuPDF, then mount the real UI in Xvfb."""
+    pdf = work / "roundtrip.pdf"
+
+    def consumer(example):
+        root = work / example
+        shutil.copytree(
+            Path("examples", example),
+            root,
+            ignore=shutil.ignore_patterns("target", "Cone.lock"),
+        )
+        with (root / "Cone.toml").open("a", encoding="utf-8") as manifest:
+            print("\n[overrides]", file=manifest)
+            for path, data in projects.items():
+                c = data["cone"]
+                if example == "roundtrip" and c["name"] == "scoop.pdf.ui":
+                    continue
+                if example == "viewer" and c["name"] == "scoop.pdf.writer":
+                    continue
+                src = json.dumps(Path(path).resolve().as_posix())
+                print(f'"{c["group"]}:{c["name"]}" = {{ path = {src} }}', file=manifest)
+        return [driver, "run", root, "--release", *sdk_args, "--", pdf]
+
+    subprocess.run(consumer("roundtrip"), check=True)
+    subprocess.run([sys.executable, "examples/roundtrip/verify.py", pdf], check=True)
+    env = dict(
+        os.environ, GDK_BACKEND="x11", LIBGL_ALWAYS_SOFTWARE="1", SCOOP_RENDERER="gles"
+    )
+    subprocess.run(
+        [
+            "dbus-run-session",
+            "--",
+            "xvfb-run",
+            "-a",
+            *consumer("viewer"),
+            "--self-test",
+        ],
+        env=env,
+        check=True,
+        timeout=480,
+    )
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
