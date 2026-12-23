@@ -4,12 +4,13 @@ import scoop.graphics.*
 import scoop.pdf.reader.*
 import scoop.pdf.ui.*
 import scoop.platform.fs.Path
-import scoop.platform.fs.readAllBytes
 import scoop.surface.*
+import scoop.text.startsWith
 import scoop.ui.*
+import scoop.ui.text.*
 import scoop.window.*
 
-private class Demo(val input: Array<Byte>, val test: Boolean) {
+private class Demo(val input: Path, val test: Boolean) {
     var window: Window? = None
     var finished = false
 }
@@ -27,13 +28,17 @@ private class Pages(private val demo: Demo, scope: ComponentScope) : Element<Uni
     private val view = scope.pdfView(area, focus) { error -> throw error }
     private var phase = 0
     public override fun onMount() {
-        view.open(demo.input)
-        if (demo.test) view.open(demo.input)
+        view.openFile(demo.input)
+        if (demo.test) view.openFile(demo.input)
         scope
             .resource {
                 ShortcutScope(
                     scope.input,
                     [
+                        shortcutBinding(
+                            ShortcutChord(ShortcutKey.Logical(LogicalKey.Character("s"))),
+                            { switchMode() }
+                        ),
                         shortcutBinding(
                             ShortcutChord(ShortcutKey.Logical(LogicalKey.Character("r"))),
                             { rotate() }
@@ -53,6 +58,16 @@ private class Pages(private val demo: Demo, scope: ComponentScope) : Element<Uni
                     ]
                 )
             }
+    }
+    private fun switchMode() {
+        if (view.currentPage == None) return
+        view
+            .setDisplayMode(
+                if (view.displayMode == PdfViewMode.Continuous)
+                    PdfViewMode.SinglePage
+                else
+                    PdfViewMode.Continuous
+            )
     }
     private fun rotate() {
         view
@@ -116,12 +131,60 @@ private class Pages(private val demo: Demo, scope: ComponentScope) : Element<Uni
                     )
                         throw IllegalStateException(Some("cross-page selection changed"))
                     phase = 2
+                    // Reversing the endpoints must not reverse the copied text.
+                    view.setSelection(Some(TextSelection(range.cursor, range.anchor)))
+                    scope
+                        .resource {
+                            view
+                                .readSelection { result ->
+                                    when (result) {
+                                        case Ready(val value) -> {
+                                            if (!value.startsWith("First office 是\nSecond"))
+                                                throw IllegalStateException(
+                                                    Some("incorrect PDF selection")
+                                                )
+                                            phase = 3
+                                            view
+                                                .search(
+                                                    "office",
+                                                    PdfSearchOptions(ignoreCase = true)
+                                                )
+                                        }
+
+                                        case Failed(val e) -> throw e
+                                        case Unavailable ->
+                                            throw IllegalStateException(Some("copy unavailable"))
+                                    }
+                                }
+                        }
+                } else if (phase == 3) {
+                    val result = view.searchProgress ?:
+                        throw IllegalStateException(Some("missing search"))
+                    if (!result.complete ||
+                        result.matchCount !=
+                        1L ||
+                        !view.nextMatch(select = true)
+                    )
+                        throw IllegalStateException(Some("unable to find PDF text"))
+                    phase = 4
+                } else if (phase == 4) {
+                    val range = view.selection ?: throw IllegalStateException(Some("missing match"))
+                    if (range.anchor.byteOffset != 6L || range.cursor.byteOffset != 12L)
+                        throw IllegalStateException(Some("wrong search result range"))
+                    view.clearSearch()
+                    phase = 5
+                    switchMode()
                     view.goTo(1L)
-                } else if (phase == 2) {
-                    phase = 3
+                } else if (phase == 5) {
+                    if (view.currentPage != Some(1L) || view.displayMode != PdfViewMode.SinglePage)
+                        throw IllegalStateException(Some("single-page navigation failed"))
+                    phase = 6
+                    switchMode()
                     view.clear()
                     demo.finished = true
-                    println("PDF view accepted both pages, selection, rotation, zoom and scrolling")
+                    println(
+                        "PDF view verified reverse selection, copy, search, rotation, zoom and scrolling"
+                    )
                     active.requestExit()
                 }
             }
@@ -138,7 +201,7 @@ fun main(args: Array<String>): Int {
         return 2
     }
     val demo = Demo(
-        Path.fromString(args[1L]).readAllBytes(),
+        Path.fromString(args[1L]),
         args.size == 3L && args[2L] == "--self-test"
     )
     UiHost { host, active, event ->

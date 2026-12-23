@@ -1,0 +1,75 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.reader.*
+
+/** Reserve worker output before budgeting resident images. Each expanded tile
+ * can be live as both a raw buffer and a newly uploaded image. */
+internal class Sampling(private val options: PdfViewOptions) {
+    private val edge = options.tileSize
+    private val padded = edge.toLong() + 4L
+    private val buffer = padded * padded * 4L
+    val concurrency = min(4L, max(1L, options.maxRasterBytes / (2L * buffer)))
+    val resident = options.maxRasterBytes - concurrency * buffer
+    private fun cost(pages: Array<PdfPagePlacement>, viewport: Rect, density: Double): Long {
+        var bytes = 0L
+        for (page in pages) {
+            for (r in page.tiles(viewport, density, edge)) {
+                bytes += (r.width.toLong() + 4L) * (r.height.toLong() + 4L) * 4L
+                if (bytes > resident) return bytes
+            }
+        }
+        return bytes
+    }
+    fun choose(pages: Array<PdfPagePlacement>, viewport: Rect, zoom: Double): SamplePlan {
+        // Group nearby zooms by raster scale. The page transform remains exact.
+        val requested = zoom * options.density
+        var density = ceil(requested * 8.0) / (8.0 * zoom)
+        var amount = cost(pages, viewport, density)
+        while (amount > resident && density > 0.0001) {
+            density *= 0.5
+            amount = cost(pages, viewport, density)
+        }
+        requireView(amount <= resident, "PDF view exceeds minimum raster budget")
+        val preview = density * 0.25
+        val coarse = options.previews &&
+            amount >
+            buffer &&
+            cost(pages, viewport, preview) <=
+            resident -
+            amount
+        return SamplePlan(density, if (coarse) Some(preview) else None)
+    }
+}
+
+internal struct SamplePlan(val detail: Double, val preview: Double?)
+
+/** Treat an expanded tile as a source rectangle. The extra pixels are never
+ * stretched into the adjacent tile or painted twice on the destination. */
+internal fun drawTiles(
+    canvas: Canvas,
+    cache: RasterCache,
+    place: PdfPagePlacement,
+    viewport: Rect,
+    density: Double,
+    edge: Int,
+    priority: Int,
+    request: (TileKey, Int) -> Unit
+) {
+    for (r in place.tiles(viewport, density, edge)) {
+        val key = TileKey(place.pageIndex, place.turn, place.zoom * density, r)
+        when (cache.lookup(key)) {
+            case None -> request(key, priority)
+
+            case Some(val tile) -> {
+                val box = place.bounds
+                val dest = Rect(
+                    box.x + r.x.toDouble() / density, box.y + r.y.toDouble() / density,
+                    r.width.toDouble() / density, r.height.toDouble() / density
+                )
+                canvas.drawImage(tile.image.region(tile.source), dest)
+            }
+        }
+    }
+}

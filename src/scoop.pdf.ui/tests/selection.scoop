@@ -134,6 +134,24 @@ private class PdfSelectionTest {
             }
     }
     @Test
+    fun boundedSearchAndSemanticProjection() {
+        openPdf(example())
+            .use { doc ->
+                val page = doc.textPage(0L)
+                val blocks = semanticSlices(page, 1L)
+                assertEquals(0L, blocks[0L].bytes.start)
+                assertEquals(page.text.byteLength, blocks[blocks.size - 1L].bytes.end)
+                val job = SearchSession("office", PdfSearchOptions(maxMatches = 1L), doc.pageCount)
+                job.accept(0L, page.search("office", job.request()))
+                assertEquals(1L, job.progress.matchCount)
+                assertTrue(job.progress.limitReached)
+                assertEquals(6L, job.focus(0L).start)
+                assertEquals(Some(0L), job.next(true))
+                job.close()
+                assertTrue(job.cancelled)
+            }
+    }
+    @Test
     fun ownedRasterAndEviction() {
         openPdf(example())
             .use { doc ->

@@ -1,0 +1,101 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.pdf.reader.*
+
+/** Search is independent of the text selection. Only selecting a match changes the selection. */
+public struct PdfSearchProgress(
+    val query: String,
+    val scannedPages: Long,
+    val totalPages: Long,
+    val matchCount: Long,
+    val current: Long?,
+    val complete: Boolean,
+    val limitReached: Boolean
+)
+
+/** Owned by the UI thread. A worker receives only the immutable request for one page.
+ * Returning after each page lets pointer, copy and visible-page work preempt a long search. */
+internal class SearchSession(
+    val query: String,
+    val options: PdfSearchOptions,
+    val pages: Long
+) : Closeable {
+    val token = PdfCancellation()
+    private val results = ArrayList<PdfMatch>()
+    private var availableContours = options.maxQuads
+    private var scanned = 0L
+    private var current: Long? = None
+    val progress: PdfSearchProgress
+        get() = PdfSearchProgress(
+            query, scanned, pages, results.size, current, scanned == pages || reachedLimit,
+            reachedLimit
+        )
+    private val reachedLimit: Boolean get() = results.size >= options.maxMatches
+    val cancelled: Boolean get() = token.isCancelled || (options.cancellation?.isCancelled ?: false)
+    fun request(): PdfSearchOptions = options.{
+        maxMatches: options.maxMatches - results.size,
+        maxQuads: availableContours,
+        cancellation: Some(token)
+    }
+
+    fun accept(index: Long, page: Array<PdfMatch>) {
+        requireView(index == scanned && index < pages, "out-of-order PDF search page")
+        for (match in page) {
+            requireView(
+                match.pageIndex == index && match.quads.size <= availableContours && !reachedLimit,
+                "invalid PDF search result"
+            )
+            availableContours -= match.quads.size
+            results.add(match)
+        }
+        scanned += 1L
+    }
+    fun match(index: Long): PdfMatch {
+        requireView(index >= 0L && index < results.size, "PDF search result outside range")
+        return results[index]
+    }
+    fun focus(index: Long): PdfMatch {
+        val value = match(index)
+        current = Some(index)
+        return value
+    }
+    fun next(reverse: Boolean): Long? {
+        if (results.size == 0L) return None
+        val previous = current ?: return Some(if (reverse) results.size - 1L else 0L)
+        return Some(
+            if (reverse)
+                (previous + results.size - 1L) % results.size
+            else
+                (previous + 1L) % results.size
+        )
+    }
+
+    /** Search results are appended in page order. Only visit this visible page. */
+    fun paint(canvas: Canvas, place: PdfPagePlacement) {
+        var lo = 0L
+        var hi = results.size
+        while (lo < hi) {
+            val mid = lo + (hi - lo) / 2L
+            if (results[mid].pageIndex < place.pageIndex) lo = mid + 1L else hi = mid
+        }
+        while (lo < results.size && results[lo].pageIndex == place.pageIndex) {
+            val hit = results[lo]
+            val ink = if (current == Some(lo))
+                Color(1.0, 0.44, 0.08, 0.48)
+            else
+                Color(1.0, 0.84, 0.1, 0.38)
+            if (hit.quads.size > 0L) {
+                path {
+                    for (quad in hit.quads)
+                        addQuad(place.pageToView.map(quad.contour()))
+                }
+                    .use { outline -> canvas.drawPath(outline, Paint(ink)) }
+            }
+            lo += 1L
+        }
+    }
+    public override fun close() {
+        token.cancel()
+    }
+}

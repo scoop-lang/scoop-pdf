@@ -72,3 +72,38 @@ private class PdfClipTest {
         }
     }
 }
+
+@Test
+private class ViewerPlacement {
+    @Test fun pageIndexAgreesWithAccumulatedExtents() {
+        val tree = PageIndex(37L, PdfPageSize(10.0, 10.0))
+        for (i in 0L..<37L)
+            tree.measure(i, PdfPageSize(90.0 + i.toDouble(), 150.0 - i.toDouble()))
+        for (rotated in [true, false]) {
+            var sum = 0.0
+            for (i in 0L..<37L) {
+                assertEquals(sum, tree.top(i, rotated, 1.5, 8.0))
+                assertEquals(i, tree.at(sum, rotated, 1.5, 8.0))
+                sum += (if (rotated) 90.0 + i.toDouble() else 150.0 - i.toDouble()) * 1.5 + 8.0
+                assertEquals(i, tree.at(sum - 0.5, rotated, 1.5, 8.0))
+            }
+            assertEquals(sum, tree.top(37L, rotated, 1.5, 8.0))
+        }
+    }
+    @Test fun isolatedPagePreservesAnchorAndSelectionCoordinates() {
+        val stack = PageStack(8L, PdfPageSize(640.0, 760.0), 16.0)
+        stack.resize(Rect(5.0, 10.0, 320.0, 480.0))
+        stack.go(5L)
+        val pin = PageAnchor(5L, PdfPoint(300.0, 400.0), Point(0.5, 0.5))
+        pin.apply(stack)
+        val before = stack.placement(5L).origin
+        stack.switchTo(PdfViewMode.SinglePage)
+        stack.measure(1L, PdfPageSize(1900.0, 1200.0))
+        assertEquals(before, stack.placement(5L).origin)
+        assertEquals(1L, stack.visible().size)
+        assertEquals(5L, stack.visible()[0L].pageIndex)
+        assertEquals(120.0, stack.scroll(Point(0.0, 3000.0)).y)
+        stack.switchTo(PdfViewMode.Continuous)
+        assertEquals(5L, stack.visible()[0L].pageIndex)
+    }
+}

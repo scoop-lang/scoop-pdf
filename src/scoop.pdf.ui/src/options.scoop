@@ -1,0 +1,67 @@
+package scoop.pdf.ui
+
+import scoop.pdf.reader.*
+import scoop.surface.InputArea
+import scoop.ui.*
+
+/** Pixels per scene point, gap in scene points and limits for the resident UI data. */
+public struct PdfViewOptions(
+    val density: Double = 1.0,
+    val pageGap: Double = 16.0,
+    val tileSize: Int = 512,
+    val maxRasterBytes: Long = 100663296L,
+    val retainedTextPages: Long = 8L,
+    val annotations: Boolean = false,
+    val accessibility: Boolean = true,
+    val maxTextBytes: Long = 25165824L,
+    val semanticBlockBytes: Long = 65536L,
+    val previews: Boolean = true,
+    val prefetch: Boolean = true,
+    val mode: PdfViewMode = PdfViewMode.Continuous,
+    val gestures: Boolean = true
+)
+
+public struct PdfViewInfo(
+    val documentId: PdfDocumentId,
+    val pageCount: Long,
+    val permissions: PdfPermissions
+)
+
+public enum PdfViewState {
+    Empty, Opening, Ready(PdfViewInfo), Failed(Throwable), Closed
+}
+
+/** Attach to an existing focus target. The component owns the view and its event registrations. */
+public fun ComponentScope.pdfView(
+    area: InputArea,
+    focus: FocusTarget,
+    options: PdfViewOptions = PdfViewOptions(),
+    onError: (Throwable) -> Unit
+): PdfView {
+    requireView(
+        options.density.isFinite() &&
+            options.density <=
+            32.0 &&
+            options.maxTextBytes >
+            0L &&
+            options.semanticBlockBytes >
+            0L &&
+            options.density >
+            0.0 &&
+            options.pageGap.isFinite() &&
+            options.pageGap >=
+            0.0 &&
+            options.tileSize >=
+            64 &&
+            options.tileSize <=
+            2048 &&
+            options.retainedTextPages >=
+            2L &&
+            options.maxRasterBytes >=
+            options.tileSize.toLong() *
+            options.tileSize.toLong() *
+            16L,
+        "invalid PDF view options"
+    )
+    return resource { PdfView(this, area, focus, options, onError) }
+}

@@ -5,64 +5,48 @@ import scoop.pdf.reader.*
 import scoop.ui.text.*
 import scoop.window.*
 
-/** Logical movement uses source boundaries. Only claim a key if its destination is available. */
+/** Visual movement is resolved in page coordinates. A missing destination
+ * starts a page request and leaves the current selection unchanged. */
 internal class PageNavigation(
     private val lookup: (Long) -> PdfTextPage?,
     private val full: () -> SelectionRange<PdfPosition>?,
-    private val request: (Long) -> Unit
+    private val request: (Long) -> Unit,
+    private val rotation: () -> PdfTurn = { PdfTurn.R0 },
+    private val count: () -> Long = { 0L }
 ) : TextSelectionNavigation<PdfPosition> {
-    private fun next(p: PdfPosition, movement: TextMovement): PdfPosition? {
-        val all = full()
-        if (movement == TextMovement.DocumentStart) return all?.start
-        if (movement == TextMovement.DocumentEnd) return all?.end
-        val current = lookup(p.pageIndex)
-        if (!presentValue(current)) {
-            request(p.pageIndex)
+    private fun arrow(motion: TextMovement): PdfMovement {
+        val directions = [PdfMovement.Right, PdfMovement.Down, PdfMovement.Left, PdfMovement.Up]
+        val view = when (motion) {
+            case Right -> 0L
+            case Down -> 1L
+            case Left -> 2L
+            else -> 3L
+        }
+        val turns = when (rotation()) {
+            case R0 -> 0L
+            case R90 -> 1L
+            case R180 -> 2L
+            case R270 -> 3L
+        }
+        return directions[(view + 4L - turns) % 4L]
+    }
+
+    private fun adjacent(from: Long, forward: Boolean): PdfPosition? {
+        val index = if (forward) from + 1L else from - 1L
+        val size = count()
+        val last = if (size > 0L) size - 1L else full()?.end?.pageIndex ?: from
+        if (index < 0L || index > last) return None
+        val page = lookup(index)
+        if (!presentValue(page)) {
+            request(index)
             return None
         }
-        val page = current!!
-        val forward = when (movement) {
-            case Forward -> true
-            case WordForward -> true
-            case Right -> true
-            case WordRight -> true
-            case Backward -> false
-            case WordBackward -> false
-            case Left -> false
-            case WordLeft -> false
-            case LineStart -> return page.rangeAt(p, PdfTextUnit.Line)?.start
-            case LineEnd -> return page.rangeAt(p, PdfTextUnit.Line)?.end
-            else -> return None
-        }
-        val word = movement ==
-            TextMovement.WordForward ||
-            movement ==
-            TextMovement.WordBackward ||
-            movement ==
-            TextMovement.WordRight ||
-            movement ==
-            TextMovement.WordLeft
-        val unit = if (word) PdfTextUnit.Word else PdfTextUnit.Grapheme
-        val edge = page
-            .position(p.byteOffset, if (forward) PdfAffinity.Downstream else PdfAffinity.Upstream)
-        val part = page.rangeAt(edge, unit)
-        when (part) {
-            case Some(val r) -> {
-                val to = if (forward) r.end else r.start
-                if (to.byteOffset != p.byteOffset) return Some(to)
-            }
-
-            case None -> {}
-        }
-        val index = if (forward) p.pageIndex + 1L else p.pageIndex - 1L
-        if (index < 0L || index > (all?.end?.pageIndex ?: p.pageIndex)) return None
-        request(index)
-        val other = lookup(index) ?: return None
+        val target = page!!
         return Some(
             if (forward)
-                other.position(0L)
+                target.position(0L)
             else
-                other.position(other.text.byteLength, PdfAffinity.Upstream)
+                target.position(target.text.byteLength, PdfAffinity.Upstream)
         )
     }
 
@@ -73,9 +57,111 @@ internal class PageNavigation(
         preferredX: Double?,
         viewport: Rect
     ): SelectionMove<PdfPosition>? {
-        val to = next(selection.cursor, movement) ?: return None
-        if (to.pageIndex != selection.cursor.pageIndex) request(to.pageIndex)
+        val p = selection.cursor
+        var axis: Double? = None
+        val destination = when (movement) {
+            case DocumentStart -> full()?.start
+            case DocumentEnd -> full()?.end
+            case PageUp -> adjacent(p.pageIndex, false)
+            case PageDown -> adjacent(p.pageIndex, true)
+
+            else -> {
+                val loaded = lookup(p.pageIndex)
+                if (!presentValue(loaded)) {
+                    request(p.pageIndex)
+                    return None
+                }
+                val page = loaded!!
+                val step = when (movement) {
+                    case Forward -> PdfMovement.NextGrapheme
+                    case Backward -> PdfMovement.PreviousGrapheme
+                    case WordForward -> PdfMovement.NextWord
+                    case WordBackward -> PdfMovement.PreviousWord
+                    case WordRight ->
+                        if (rightIsForward(page, p))
+                            PdfMovement.NextWord
+                        else
+                            PdfMovement.PreviousWord
+                    case WordLeft ->
+                        if (rightIsForward(page, p))
+                            PdfMovement.PreviousWord
+                        else
+                            PdfMovement.NextWord
+                    case LineStart -> PdfMovement.LineStart
+                    case LineEnd -> PdfMovement.LineEnd
+                    case LineRight ->
+                        if (rightIsForward(page, p)) PdfMovement.LineEnd else PdfMovement.LineStart
+                    case LineLeft ->
+                        if (rightIsForward(page, p)) PdfMovement.LineStart else PdfMovement.LineEnd
+                    case ParagraphStart -> PdfMovement.LineStart
+                    case ParagraphEnd -> PdfMovement.LineEnd
+                    else -> arrow(movement)
+                }
+                if (step == PdfMovement.Up || step == PdfMovement.Down) {
+                    axis = preferredX
+                    if (axis == None) {
+                        val edge = page.caret(p)
+                        when (edge) {
+                            case Some(val c) -> axis = Some((c.start.x + c.end.x) * 0.5)
+                            case None -> Unit
+                        }
+                    }
+                }
+                val local = when (movement) {
+                    case ParagraphStart -> paragraphEdge(page, p, false)
+                    case ParagraphEnd -> paragraphEdge(page, p, true)
+                    else -> page.move(p, step, axis)
+                }
+                if (presentValue(local))
+                    local
+                else
+                    when (step) {
+                        case NextGrapheme -> adjacent(p.pageIndex, true)
+                        case NextWord -> adjacent(p.pageIndex, true)
+                        case PreviousGrapheme -> adjacent(p.pageIndex, false)
+                        case PreviousWord -> adjacent(p.pageIndex, false)
+                        case Up -> adjacent(p.pageIndex, false)
+                        case Down -> adjacent(p.pageIndex, true)
+                        else -> None
+                    }
+            }
+        }
+        val to = destination ?: return None
+        if (to.pageIndex != p.pageIndex) request(to.pageIndex)
         val anchor = if (extend) selection.anchor else to
-        return Some(SelectionMove(TextSelection(anchor, to)))
+        return Some(SelectionMove(TextSelection(anchor, to), axis))
     }
+}
+
+private fun rightIsForward(page: PdfTextPage, at: PdfPosition): Boolean {
+    val visual = page.move(at, PdfMovement.Right)
+    when (visual) {
+        case Some(val next) -> return next.byteOffset >= at.byteOffset
+        case None -> Unit
+    }
+    val left = page.move(at, PdfMovement.Left) ?: return true
+    return left.byteOffset <= at.byteOffset
+}
+
+/** Only an explicit text break ends a paragraph. Visual wraps do not. */
+private fun paragraphEdge(page: PdfTextPage, p: PdfPosition, end: Boolean): PdfPosition? {
+    if (page.lines.size == 0L) return None
+    var i = 0L
+    var hi = page.lines.size - 1L
+    while (i < hi) {
+        val mid = i + (hi - i) / 2L
+        val edge = page.lines[mid].end
+        if (p.byteOffset > edge || (p.byteOffset == edge && p.affinity == PdfAffinity.Downstream))
+            i = mid + 1L
+        else
+            hi = mid
+    }
+    if (end) {
+        while (i + 1L < page.lines.size && !page.lines[i].hardBreak)
+            i += 1L
+        return Some(page.position(page.lines[i].visibleEnd, PdfAffinity.Upstream))
+    }
+    while (i > 0L && !page.lines[i - 1L].hardBreak)
+        i -= 1L
+    return Some(page.position(page.lines[i].start))
 }

@@ -10,19 +10,20 @@ internal struct TileKey(
     val region: PdfPixelRect
 )
 
-internal class Tile(val key: TileKey, val image: Image, val bytes: Long)
+internal class Tile(val key: TileKey, val image: Image, val bytes: Long, val source: PixelRect)
 
 /** Owned by the UI thread. A tile never borrows the reader's buffer. */
 internal class RasterCache(private val limit: Long) : Closeable {
     private val tiles = ArrayList<Tile>()
     private var used = 0L
-    fun get(key: TileKey): Image? {
+    fun get(key: TileKey): Image? = lookup(key)?.image
+    fun lookup(key: TileKey): Tile? {
         for (i in 0L..<tiles.size) {
             val tile = tiles[i]
             if (tile.key == key) {
                 tiles.removeAt(i)
                 tiles.add(tile)
-                return Some(tile.image)
+                return Some(tile)
             }
         }
         return None
@@ -34,10 +35,40 @@ internal class RasterCache(private val limit: Long) : Closeable {
         item.image.close()
     }
     fun insert(key: TileKey, raster: PdfRaster) {
+        insert(key, PdfTile(key.region, PdfPixelRect(0, 0, raster.width, raster.height), raster))
+    }
+    fun insert(key: TileKey, tile: PdfTile) {
         if (presentValue(get(key))) return
+        val raster = tile.raster
+        val s = tile.source
         val bytes = raster.width.toLong() * raster.height.toLong() * 4L
         requireView(
-            bytes <= limit && raster.region == key.region && raster.pageIndex == key.index,
+            bytes <=
+                limit &&
+                tile.core ==
+                key.region &&
+                raster.pageIndex ==
+                key.index &&
+                s.x >=
+                0 &&
+                s.y >=
+                0 &&
+                s.width ==
+                key.region.width &&
+                s.height ==
+                key.region.height &&
+                s.x <=
+                raster.width -
+                s.width &&
+                s.y <=
+                raster.height -
+                s.height &&
+                raster.region.x +
+                s.x ==
+                key.region.x &&
+                raster.region.y +
+                s.y ==
+                key.region.y,
             "unexpected PDF tile"
         )
         while (used > limit - bytes)
@@ -51,7 +82,7 @@ internal class RasterCache(private val limit: Long) : Closeable {
                 PixelAlpha.Opaque,
                 Some(raster.rowBytes)
             )
-        tiles.add(Tile(key, image, bytes))
+        tiles.add(Tile(key, image, bytes, PixelRect(s.x, s.y, s.width, s.height)))
         used += bytes
     }
     public override fun close() {
@@ -61,15 +92,90 @@ internal class RasterCache(private val limit: Long) : Closeable {
 }
 
 internal class PageState(val index: Long) : Closeable {
+    val token = PdfCancellation()
     var measured = false
+    var pendingAnchor: PendingAnchor? = None
+    // Count text, projected records and spatial index entries separately from images.
+    val weight: Long
+        get() {
+            val t = text ?: return 0L
+            return t.text.byteLength +
+                t.characters.size *
+                128L +
+                t.fragments.size *
+                160L +
+                t.index.graphemes.size *
+                24L +
+                t.lines.size *
+                48L
+        }
     var loading = false
     var failed = false
     var textFailed = false
     var text: PdfTextPage? = None
     var semantic: AccessiblePage? = None
     public override fun close() {
+        token.cancel()
         semantic?.close()
         semantic = None
         text = None
+    }
+}
+
+/** All in-flight pixels for one viewport revision share a ticket. Cancelling
+ * it also rejects results that already reached the UI event queue. */
+internal class ViewTiles(private val options: PdfViewOptions) : Closeable {
+    val sampling = Sampling(options)
+    val cache = RasterCache(sampling.resident)
+    private val pending = ArrayList<TileKey>()
+    private val failed = ArrayList<TileKey>()
+    private var ticket = PdfCancellation()
+    val isLoading: Boolean get() = pending.size > 0L
+
+    fun invalidate() {
+        ticket.cancel()
+        ticket = PdfCancellation()
+        pending.clear()
+        failed.clear()
+    }
+    fun begin(key: TileKey): PdfRenderRequest? {
+        if (pending.size >= sampling.concurrency) return None
+        for (item in pending)
+            if (item == key) return None
+        for (item in failed)
+            if (item == key) return None
+        pending.add(key)
+        return Some(
+            PdfRenderRequest(
+                key.scale, key.turn, Some(key.region), options.annotations,
+                cancellation = Some(ticket)
+            )
+        )
+    }
+    private fun finish(key: TileKey) {
+        for (i in 0L..<pending.size) {
+            if (pending[i] == key) {
+                pending.removeAt(i)
+                return
+            }
+        }
+        throw IllegalStateException(Some("unexpected PDF tile delivery"))
+    }
+    fun fail(key: TileKey) {
+        finish(key)
+        failed.add(key)
+    }
+    fun accept(key: TileKey, tile: PdfTile) {
+        finish(key)
+        try {
+            cache.insert(key, tile)
+        } catch (e: Throwable) {
+            failed.add(key)
+            throw e
+        }
+    }
+    public override fun close() {
+        invalidate()
+        cache.close()
     }
 }

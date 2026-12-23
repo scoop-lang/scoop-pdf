@@ -1,0 +1,91 @@
+package scoop.pdf.ui
+
+import scoop.math.*
+import scoop.pdf.*
+
+/** Unscaled page extents. A quarter turn only swaps axes, so a zoom or
+ * rotation never rewrites every page. Each measurement updates one tree path. */
+private struct Extent(
+    val widthSum: Double,
+    val heightSum: Double,
+    val widest: Double,
+    val tallest: Double,
+    val count: Long
+) {
+    fun append(other: Extent): Extent = Extent(
+        widthSum + other.widthSum, heightSum + other.heightSum,
+        max(widest, other.widest), max(tallest, other.tallest), count + other.count
+    )
+    fun length(horizontal: Boolean, zoom: Double, gap: Double): Double = (
+        if (horizontal) widthSum else heightSum
+    ) *
+        zoom +
+        count.toDouble() *
+        gap
+}
+
+private fun leaf(size: PdfPageSize): Extent = Extent(
+    size.width,
+    size.height,
+    size.width,
+    size.height,
+    1L
+)
+
+private fun capacity(count: Long): Long {
+    requireView(count >= 0L && count <= Long.MAX_VALUE / 4L, "invalid page count")
+    var size = 1L
+    while (size < count)
+        size *= 2L
+    return size
+}
+
+internal class PageIndex(private val count: Long, first: PdfPageSize) {
+    private val start = capacity(count)
+    private val tree = MutableArray<Extent>(2L * start) { i ->
+        if (i >= start && i < start + count) leaf(first) else Extent(0.0, 0.0, 0.0, 0.0, 0L)
+    }
+    init {
+        var i = start - 1L
+        while (i > 0L) {
+            merge(i)
+            i -= 1L
+        }
+    }
+    private fun merge(i: Long) {
+        tree[i] = tree[i * 2L].append(tree[i * 2L + 1L])
+    }
+    fun measure(index: Long, size: PdfPageSize) {
+        var i = start + index
+        tree[i] = leaf(size)
+        while (i > 1L) {
+            i /= 2L
+            merge(i)
+        }
+    }
+    fun width(rotated: Boolean): Double = if (rotated) tree[1L].tallest else tree[1L].widest
+    fun top(index: Long, rotated: Boolean, zoom: Double, gap: Double): Double {
+        if (index == count) return tree[1L].length(rotated, zoom, gap)
+        var i = start + index
+        var total = 0.0
+        while (i > 1L) {
+            if (i % 2L == 1L) total += tree[i - 1L].length(rotated, zoom, gap)
+            i /= 2L
+        }
+        return total
+    }
+    fun at(y: Double, rotated: Boolean, zoom: Double, gap: Double): Long {
+        if (count == 0L) return -1L
+        var i = 1L
+        var rest = y
+        while (i < start) {
+            i *= 2L
+            val left = tree[i].length(rotated, zoom, gap)
+            if (rest >= left && tree[i + 1L].count > 0L) {
+                rest -= left
+                i += 1L
+            }
+        }
+        return min(i - start, count - 1L)
+    }
+}

@@ -5,64 +5,15 @@ import scoop.math.*
 import scoop.pdf.*
 import scoop.pdf.reader.*
 import scoop.platform.concurrent.currentThreadId
+import scoop.platform.fs.Path as FilePath
 import scoop.surface.*
 import scoop.ui.*
 import scoop.ui.text.*
 import scoop.window.*
 
-/** Pixels per scene point, gap in scene points and limits for the resident UI data. */
-public struct PdfViewOptions(
-    val density: Double = 1.0,
-    val pageGap: Double = 16.0,
-    val tileSize: Int = 512,
-    val maxRasterBytes: Long = 100663296L,
-    val retainedTextPages: Long = 8L,
-    val annotations: Boolean = false,
-    val accessibility: Boolean = true
-)
-
-public struct PdfViewInfo(
-    val documentId: PdfDocumentId,
-    val pageCount: Long,
-    val permissions: PdfPermissions
-)
-
-public enum PdfViewState {
-    Empty, Opening, Ready(PdfViewInfo), Failed(Throwable), Closed
-}
-
 private struct OpenResult(val info: PdfViewInfo, val initial: PdfPageSize)
 
 private struct PageResult(val size: PdfPageSize, val text: PdfTextPage?, val error: Throwable?)
-
-/** Attach to an existing focus target. The component owns the view and its event registrations. */
-public fun ComponentScope.pdfView(
-    area: InputArea,
-    focus: FocusTarget,
-    options: PdfViewOptions = PdfViewOptions(),
-    onError: (Throwable) -> Unit
-): PdfView {
-    requireView(
-        options.density.isFinite() &&
-            options.density >
-            0.0 &&
-            options.pageGap.isFinite() &&
-            options.pageGap >=
-            0.0 &&
-            options.tileSize >=
-            64 &&
-            options.tileSize <=
-            2048 &&
-            options.retainedTextPages >=
-            2L &&
-            options.maxRasterBytes >=
-            options.tileSize.toLong() *
-            options.tileSize.toLong() *
-            16L,
-        "invalid PDF view options"
-    )
-    return resource { PdfView(this, area, focus, options, onError) }
-}
 
 /** A UI-thread controller. All PDF operations are enqueued on its reader thread. */
 public class PdfView internal constructor(
@@ -81,9 +32,10 @@ public class PdfView internal constructor(
     private var opened: PdfViewInfo? = None
     private var stack: PageStack? = None
     private val pages = ArrayList<PageState>()
-    private val images = RasterCache(options.maxRasterBytes)
-    private val pending = ArrayList<TileKey>()
-    private val failed = ArrayList<TileKey>()
+    private var selectionRevision = 0L
+    private var copyLimit = 0L
+    private var lastPrefetch = -1L
+    private val tiles = ViewTiles(options)
     private val target = ViewTarget(
         { range, complete -> readRange(range, complete) },
         { selectionChanged() }
@@ -91,13 +43,13 @@ public class PdfView internal constructor(
     private val navigation: TextSelectionNavigation<PdfPosition> = PageNavigation(
         { i -> textPage(i) },
         { target.fullRange() },
-        { i -> navigate(i) }
+        { i -> navigate(i) }, { turn }, { opened?.pageCount ?: 0L }
     )
     private val controller = scope
         .textSelection(
             area, focus, target,
             TextSelectionOptions(
-                onGeometryNeeded = { _ -> scope.requestFrame() },
+                onGeometryNeeded = { point -> prioritize(point) },
                 scrollBy = { step -> scrollBy(step) }
             ),
             Some(navigation), onError
@@ -117,7 +69,23 @@ public class PdfView internal constructor(
                 }
             }
         }
+    private val gestures = ViewGestures(
+        scope, area, options.gestures,
+        { delta ->
+            if (!closed) {
+                val _ = scrollBy(delta)
+            }
+        },
+        { factor, point -> if (!closed) zoomAt(factor, point) }
+    )
     private val queue = ReaderQueue()
+    private var find: SearchSession? = None
+    public val searchProgress: PdfSearchProgress?
+        get() {
+            checkThread()
+            val session = find ?: return None
+            return if (session.cancelled) None else Some(session.progress)
+        }
 
     public val state: PdfViewState get() = status
     /** Includes outstanding page measurements and raster requests for this view. */
@@ -129,7 +97,7 @@ public class PdfView internal constructor(
                 case Opening -> return true
                 else -> {}
             }
-            if (pending.size > 0L) return true
+            if (tiles.isLoading || searchProgress?.complete == Some(false)) return true
             for (page in pages)
                 if (page.loading) return true
             return false
@@ -158,29 +126,40 @@ public class PdfView internal constructor(
         priority: Int,
         job: (ReaderOwner) -> T,
         done: (T) -> Unit,
-        fail: (Throwable) -> Unit
+        fail: (Throwable) -> Unit,
+        ticket: PdfCancellation? = None
     ) {
         val id = generation
         queue
-            .submit(priority) { owner ->
+            .submit(priority, ticket) { owner ->
                 try {
                     val value = job(owner)
-                    deliver(id) { done(value) }
+                    deliver(id) { if (!(ticket?.isCancelled ?: false)) done(value) }
                 } catch (e: Throwable) {
-                    deliver(id) { fail(e) }
+                    deliver(id) { if (!(ticket?.isCancelled ?: false)) fail(e) }
                 }
             }
     }
 
     /** The supplied immutable input is retained until the worker has copied it. */
     public fun open(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()) {
+        openSession(options) { openPdf(bytes, options) }
+    }
+
+    /** The file is opened on the reader thread and can be read on demand. */
+    public fun openFile(file: FilePath, options: PdfOpenOptions = PdfOpenOptions()) {
+        openSession(options) { openPdfFile(file, options) }
+    }
+
+    private fun openSession(options: PdfOpenOptions, create: () -> PdfDocument) {
         checkOpen()
         reset()
         status = PdfViewState.Opening
+        copyLimit = options.limits.maxCopyBytes
         submit(
-            0,
+            SESSION,
             { owner ->
-                val doc = owner.replace(bytes, options)
+                val doc = owner.replace(create)
                 val info = PdfViewInfo(doc.id, doc.pageCount, doc.permissions)
                 val estimate = if (doc.pageCount == 0L)
                     PdfPageSize(612.0, 792.0)
@@ -195,7 +174,14 @@ public class PdfView internal constructor(
             { result ->
                 val info = result.info
                 opened = Some(info)
-                stack = Some(PageStack(info.pageCount, result.initial, this.options.pageGap))
+                stack = Some(
+                    PageStack(
+                        info.pageCount,
+                        result.initial,
+                        this.options.pageGap,
+                        this.options.mode
+                    )
+                )
                 target
                     .reset(
                         Some(info.documentId),
@@ -216,39 +202,136 @@ public class PdfView internal constructor(
         )
     }
 
+    /** Returns immediately. The new query replaces all highlights of the previous one. */
+    public fun search(query: String, options: PdfSearchOptions = PdfSearchOptions()) {
+        checkOpen()
+        val info = opened ?: throw IllegalStateException(Some("no open PDF"))
+        if (!info.permissions.extractText)
+            throw PdfException(PdfError.PermissionDenied, "search PDF text")
+        requireView(
+            query.byteLength > 0L && options.maxMatches > 0L && options.maxQuads >= 0L,
+            "invalid PDF search"
+        )
+        clearSearch()
+        val session = SearchSession(query, options, info.pageCount)
+        find = Some(session)
+        scanNext(session)
+    }
+    private fun scanNext(session: SearchSession) {
+        if (session.cancelled || session.progress.complete) return
+        val page = session.progress.scannedPages
+        val request = session.request()
+        val query = session.query
+        submit(
+            SEARCH,
+            { owner -> owner.get().textPage(page, request.cancellation).search(query, request) },
+            { results ->
+                if (!session.cancelled) {
+                    session.accept(page, results)
+                    scanNext(session)
+                }
+                scope.requestFrame()
+            },
+            { error ->
+                if (!session.cancelled) {
+                    clearSearch()
+                    onError(error)
+                }
+            }
+        )
+    }
+
+    public fun clearSearch() {
+        checkOpen()
+        find?.close()
+        find = None
+        queue.discardFrom(SEARCH)
+        scope.requestFrame()
+    }
+    public fun searchMatch(index: Long): PdfMatch {
+        checkOpen()
+        val active = find ?: throw IllegalStateException(Some("no active PDF search"))
+        requireView(!active.cancelled, "cancelled PDF search")
+        return active.match(index)
+    }
+    public fun showMatch(index: Long, select: Boolean = false) {
+        val match = searchMatch(index)
+        find!!.focus(index)
+        if (match.quads.size == 0L)
+            goTo(match.pageIndex)
+        else
+            goTo(match.pageIndex, match.quads[0L].p0, Point(0.25, 0.33))
+        if (select) setSelection(Some(TextSelection(match.range.start, match.range.end)))
+    }
+    public fun nextMatch(reverse: Boolean = false, select: Boolean = false): Boolean {
+        checkOpen()
+        val session = find ?: return false
+        if (session.cancelled) return false
+        val next = session.next(reverse) ?: return false
+        showMatch(next, select)
+        return true
+    }
+
     private fun reset() {
+        find?.close()
+        find = None
         generation += 1L
-        viewRevision += 1L
-        queue.discardFrom(0)
+        invalidateTiles()
+        queue.discardFrom(SESSION)
         opened = None
         stack = None
-        pending.clear()
-        failed.clear()
         target.reset(None, false)
         controller.refresh()
         for (page in pages)
             page.close()
         pages.clear()
-        images.close()
+        tiles.close()
     }
     public fun clear() {
         checkOpen()
         reset()
         status = PdfViewState.Empty
-        submit(0, { owner -> owner.close() }, { _ -> Unit }, onError)
+        submit(SESSION, { owner -> owner.close() }, { _ -> Unit }, onError)
+    }
+    private fun invalidateTiles() {
+        viewRevision += 1L
+        tiles.invalidate()
+        queue.discardFrom(PREVIEW, PREFETCH)
     }
     private fun changed() {
-        viewRevision += 1L
-        pending.clear()
-        failed.clear()
-        queue.discardFrom(3)
+        invalidateTiles()
         scope.requestFrame()
+    }
+    public val currentPage: Long?
+        get() {
+            val layout = stack ?: return None
+            return if (layout.count > 0L) Some(layout.at(layout.offset.y)) else None
+        }
+    public val displayMode: PdfViewMode get() = stack?.displayMode ?: options.mode
+    public fun setDisplayMode(mode: PdfViewMode) {
+        checkOpen()
+        val layout = stack ?: throw IllegalStateException(Some("no open PDF"))
+        if (layout.displayMode == mode) return
+        layout.switchTo(mode)
+        changed()
     }
     public fun goTo(index: Long) {
         checkOpen()
         val layout = stack ?: throw IllegalStateException(Some("no open PDF"))
         layout.go(index)
         changed()
+    }
+    /** A page point pinned to a fractional viewport position. Reapply after lazy measurement
+     * only if the user has not moved the viewport in the meantime. */
+    public fun goTo(index: Long, anchor: PdfPoint, alignment: Point = Point(0.5, 0.5)) {
+        checkOpen()
+        val layout = stack ?: throw IllegalStateException(Some("no open PDF"))
+        val pin = PageAnchor(index, anchor, alignment)
+        layout.go(index)
+        pin.apply(layout)
+        changed()
+        val page = ensurePage(index, INTERACTION)
+        if (!page.measured) page.pendingAnchor = Some(PendingAnchor(pin, viewRevision))
     }
     public fun scrollBy(delta: Point): Point {
         checkOpen()
@@ -290,44 +373,79 @@ public class PdfView internal constructor(
         return controller.execute(TextEditCommand.SelectAll)
     }
 
+    /** Reads the current selection without writing the clipboard. A selection or
+     * document change invalidates an asynchronous result, as does closing the ticket. */
+    public fun readSelection(complete: (SelectionTextResult) -> Unit): Closeable {
+        checkOpen()
+        val selected = selection
+        when (selected) {
+            case None -> {
+                complete(SelectionTextResult.Unavailable)
+                return ReadTicket()
+            }
+
+            case Some(val pair) -> {
+                val range = pdfRangeBetween(pair.anchor, pair.cursor)
+                val revision = selectionRevision
+                return target
+                    .readText(SelectionRange(range.start, range.end)) { result ->
+                        if (revision == selectionRevision) complete(result)
+                    }
+            }
+        }
+    }
+
     private fun readRange(range: PdfRange, complete: (SelectionTextResult) -> Unit): Closeable {
         val ticket = ReadTicket()
+        if (range.start.pageIndex ==
+            range.end.pageIndex &&
+            range.end.byteOffset -
+            range.start.byteOffset <=
+            copyLimit
+        ) {
+            when (textPage(range.start.pageIndex)) {
+                case Some(val resident) -> {
+                    complete(SelectionTextResult.Ready(resident.slice(range)))
+                    return ticket
+                }
+
+                case None -> Unit
+            }
+        }
+        val id = generation
+        val options = PdfCopyOptions(cancellation = Some(ticket.cancellation))
         submit(
-            1,
-            { owner ->
-                if (ticket.canceled.load() != 0)
-                    PdfCopiedText("", false)
-                else
-                    owner.get().readRange(range)
-            },
+            INTERACTION,
+            { owner -> owner.get().readRange(range, options) },
             { result ->
-                if (ticket.canceled.load() == 0) {
-                    if (result.hasContent)
-                        complete(SelectionTextResult.Ready(result.text))
-                    else {
-                        complete(SelectionTextResult.Unavailable)
-                        val all = target.fullRange()
-                        when (all) {
-                            case Some(val r) ->
-                                if (comparePositions(range.start, r.start) ==
-                                    0 &&
-                                    comparePositions(range.end, r.end) ==
-                                    0
-                                ) {
-                                    target.empty = true
-                                    controller.refresh()
-                                }
-                            case None -> {}
-                        }
+                if (result.hasContent)
+                    complete(SelectionTextResult.Ready(result.text))
+                else {
+                    // Calling host code can synchronously open a different document.
+                    val all = target.fullRange()
+                    val empty = when (all) {
+                        case None -> false
+                        case Some(val r) ->
+                            comparePositions(range.start, r.start) ==
+                                0 &&
+                                comparePositions(range.end, r.end) ==
+                                0
+                    }
+                    complete(SelectionTextResult.Unavailable)
+                    if (empty && id == generation && !closed) {
+                        target.empty = true
+                        controller.refresh()
                     }
                 }
             },
-            { e -> if (ticket.canceled.load() == 0) complete(SelectionTextResult.Failed(e)) }
+            { error -> complete(SelectionTextResult.Failed(error)) },
+            Some(ticket.cancellation)
         )
         return ticket
     }
 
     private fun selectionChanged() {
+        selectionRevision += 1L
         for (page in pages)
             page.semantic?.update(target.selection)
         scope.requestFrame()
@@ -347,24 +465,40 @@ public class PdfView internal constructor(
     private fun navigate(index: Long) {
         val layout = stack ?: return
         if (index < 0L || index >= layout.count) return
-        ensurePage(index)
+        ensurePage(index, INTERACTION)
         for (p in layout.visible())
             if (p.pageIndex == index) return
         goTo(index)
     }
 
-    private fun ensurePage(index: Long): PageState {
+    private fun prioritize(point: Point) {
+        val layout = stack ?: return
+        for (page in layout.visible()) {
+            if (page.bounds.contains(point)) {
+                ensurePage(page.pageIndex, INTERACTION)
+                break
+            }
+        }
+        scope.requestFrame()
+    }
+
+    private fun ensurePage(index: Long, priority: Int = VISIBLE_TEXT): PageState {
         val old = pageState(index)
         when (old) {
-            case Some(val p) -> return p
+            case Some(val p) -> {
+                if (p.loading) queue.promote(p.token, priority)
+                return p
+            }
+
             case None -> {}
         }
         val page = PageState(index)
         pages.add(page)
         page.loading = true
         val info = opened!!
+        val token = page.token
         submit(
-            2,
+            priority,
             { owner ->
                 val doc = owner.get()
                 val size = doc.pageInfo(index).size
@@ -372,16 +506,24 @@ public class PdfView internal constructor(
                     PageResult(size, None, None)
                 else
                     try {
-                        PageResult(size, Some(doc.textPage(index)), None)
+                        PageResult(size, Some(doc.textPage(index, Some(token))), None)
                     } catch (e: Throwable) {
                         PageResult(size, None, Some(e))
                     }
             },
             { result ->
-                if (pageState(index)?.index == Some(index)) {
+                if (!token.isCancelled) {
                     page.loading = false
                     page.measured = true
                     stack!!.measure(index, result.size)
+                    when (page.pendingAnchor) {
+                        case Some(val pending) -> {
+                            page.pendingAnchor = None
+                            if (pending.revision == viewRevision) pending.anchor.apply(stack!!)
+                        }
+
+                        case None -> Unit
+                    }
                     page.text = result.text
                     when (result.text) {
                         case Some(val text) -> {
@@ -404,7 +546,11 @@ public class PdfView internal constructor(
                                 0L
                             ) {
                                 try {
-                                    val resource = AccessiblePage(text, scope)
+                                    val resource = AccessiblePage(
+                                        text,
+                                        scope,
+                                        options.semanticBlockBytes
+                                    )
                                     page.semantic = Some(resource)
                                     resource.update(target.selection)
                                 } catch (error: Throwable) {
@@ -417,8 +563,10 @@ public class PdfView internal constructor(
 
                         case None -> {}
                     }
-                    evictPages()
-                    scope.requestFrame()
+                    if (!closed && !token.isCancelled) {
+                        evictPages()
+                        scope.requestFrame()
+                    }
                     when (result.error) {
                         case Some(val error) -> {
                             page.textFailed = true
@@ -434,27 +582,51 @@ public class PdfView internal constructor(
                 page.failed = true
                 scope.requestFrame()
                 onError(error)
-            }
+            }, Some(token)
         )
         return page
     }
     private fun evictPages() {
         val layout = stack ?: return
-        if (pages.size <= options.retainedTextPages) return
+        var bytes = 0L
+        for (entry in pages)
+            bytes += entry.weight
+        if (pages.size <= options.retainedTextPages && bytes <= options.maxTextBytes) return
         val visible = layout.visible()
         var i = 0L
-        while (i < pages.size && pages.size > options.retainedTextPages) {
+        while (
+            i <
+                pages.size &&
+                (pages.size > options.retainedTextPages || bytes > options.maxTextBytes)
+        ) {
             val entry = pages[i]
-            var keep = entry.loading
+            // Pin only visible pages and unfinished document endpoints. Once loaded,
+            // the endpoint positions survive eviction without retaining the full page.
+            var keep = entry.loading && (entry.index == 0L || entry.index + 1L == layout.count)
             for (place in visible)
                 if (place.pageIndex == entry.index) keep = true
             if (keep)
                 i += 1L
             else {
+                bytes -= entry.weight
                 pages.removeAt(i)
                 entry.close()
             }
         }
+    }
+
+    private fun warmNeighbours(layout: PageStack, visible: Array<PdfPagePlacement>) {
+        if (lastPrefetch == viewRevision || !options.prefetch || visible.size == 0L) return
+        lastPrefetch = viewRevision
+        if (visible.size >= options.retainedTextPages) return
+        val next = visible[visible.size - 1L].pageIndex + 1L
+        val previous = visible[0L].pageIndex - 1L
+        if (next < layout.count) ensurePage(next, PREFETCH)
+        if (previous >=
+            0L &&
+            (next >= layout.count || options.retainedTextPages > visible.size + 1L)
+        )
+            ensurePage(previous, PREFETCH)
     }
 
     /** Retry failed page and tile loads without reopening the entire file. */
@@ -473,49 +645,30 @@ public class PdfView internal constructor(
         changed()
     }
 
-    private fun finishTile(key: TileKey) {
-        for (i in 0L..<pending.size)
-            if (pending[i] == key) {
-                pending.removeAt(i)
-                return
-            }
-    }
-    private fun requestTile(key: TileKey) {
-        for (item in pending)
-            if (item == key) return
-        for (item in failed)
-            if (item == key) return
-        if (pending.size >= 4L) return
-        pending.add(key)
-        val version = viewRevision
-        val request = PdfRenderRequest(key.scale, key.turn, Some(key.region), options.annotations)
+    private fun requestTile(key: TileKey, priority: Int) {
+        val request = tiles.begin(key) ?: return
         submit(
-            3,
-            { owner -> owner.get().render(key.index, request) },
-            { raster ->
-                if (version == viewRevision) {
-                    finishTile(key)
-                    try {
-                        images.insert(key, raster)
-                    } catch (e: Throwable) {
-                        failed.add(key)
-                        onError(e)
-                    }
-                    scope.requestFrame()
+            priority,
+            { owner -> owner.get().renderTile(key.index, request) },
+            { tile ->
+                try {
+                    tiles.accept(key, tile)
+                } catch (error: Throwable) {
+                    onError(error)
+                } finally {
+                    if (!closed) scope.requestFrame()
                 }
             },
             { error ->
-                if (version == viewRevision) {
-                    finishTile(key)
-                    failed.add(key)
-                    scope.requestFrame()
-                    onError(error)
-                }
-            }
+                tiles.fail(key)
+                scope.requestFrame()
+                onError(error)
+            },
+            request.cancellation
         )
     }
 
-    private fun paint(canvas: Canvas, hit: PageHit, density: Double) {
+    private fun paint(canvas: Canvas, hit: PageHit, plan: SamplePlan) {
         val place = hit.placement
         val box = place.bounds
         val state = pageState(place.pageIndex) ?: return
@@ -526,21 +679,27 @@ public class PdfView internal constructor(
         canvas
             .withState { isolated ->
                 isolated.clipRect(box, false)
-                for (r in place.tiles(layout.viewport, density, options.tileSize)) {
-                    val key = TileKey(place.pageIndex, place.turn, place.zoom * density, r)
-                    when (images.get(key)) {
-                        case Some(val image) -> {
-                            val dest = Rect(
-                                box.x + r.x.toDouble() / density,
-                                box.y + r.y.toDouble() / density,
-                                r.width.toDouble() / density,
-                                r.height.toDouble() / density
-                            )
-                            isolated.drawImage(image.region(), dest)
-                        }
-
-                        case None -> requestTile(key)
+                when (plan.preview) {
+                    case Some(val density) ->
+                        drawTiles(
+                            isolated, tiles.cache, place, layout.viewport, density,
+                            options.tileSize, PREVIEW, { key, priority ->
+                                requestTile(key, priority)
+                            }
+                        )
+                    case None -> Unit
+                }
+                drawTiles(
+                    isolated, tiles.cache, place, layout.viewport, plan.detail,
+                    options.tileSize, DETAIL, { key, priority -> requestTile(key, priority) }
+                )
+                when (find) {
+                    case Some(val session) -> {
+                        if (!session.cancelled) session.paint(isolated, place)
+                        Unit
                     }
+
+                    case None -> Unit
                 }
             }
     }
@@ -551,10 +710,7 @@ public class PdfView internal constructor(
         val layout = stack ?: return
         if (layout.viewport != viewport) {
             layout.resize(viewport)
-            viewRevision += 1L
-            pending.clear()
-            failed.clear()
-            queue.discardFrom(3)
+            invalidateTiles()
         }
         val visible = layout.visible()
         val hits = Array<PageHit>(visible.size) { i ->
@@ -562,26 +718,15 @@ public class PdfView internal constructor(
             val page = ensurePage(place.pageIndex)
             PageHit(place, page.text, page.loading && opened!!.permissions.extractText)
         }
-        var density = options.density
-        val edge = options.tileSize
-        val slots = options.maxRasterBytes / (edge.toLong() * edge.toLong() * 4L)
-        var count = 0L
-        for (p in visible)
-            count += p.tiles(viewport, density, edge).size
-        while (count > max(slots, visible.size) && density > 0.0625) {
-            density *= 0.5
-            count = 0L
-            for (p in visible)
-                count += p.tiles(viewport, density, edge).size
-        }
-        val sampling = density
+        warmNeighbours(layout, visible)
+        val plan = tiles.sampling.choose(visible, viewport, layout.zoom)
         context
             .withState { scene ->
                 scene.clipRect(viewport)
                 scene
                     .draw { paint ->
                         for (hit in hits)
-                            paint(paint.canvas, hit, sampling)
+                            paint(paint.canvas, hit, plan)
                     }
                 for (hit in hits) {
                     val entry = pageState(hit.placement.pageIndex) ?: continue
@@ -596,13 +741,18 @@ public class PdfView internal constructor(
         closed = true
         generation += 1L
         status = PdfViewState.Closed
+        target.reset(None, false)
+        tiles.invalidate()
+        find?.close()
+        find = None
         try {
+            gestures.close()
             wheel.close()
             controller.close()
             for (page in pages)
                 page.close()
             pages.clear()
-            images.close()
+            tiles.close()
             stack = None
             opened = None
         } finally {

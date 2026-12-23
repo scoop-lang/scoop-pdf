@@ -1,0 +1,65 @@
+package scoop.pdf.ui
+
+import scoop.graphics.*
+import scoop.ui.*
+import scoop.surface.InputArea
+
+/** Borrow the view's area. Text selection owns the mouse and long press.
+ * A second contact supersedes panning, so no scale delta is applied twice. */
+internal class ViewGestures(
+    scope: ComponentScope,
+    area: InputArea,
+    enabled: Boolean,
+    private val pan: (Point) -> Unit,
+    private val zoom: (Double, Point) -> Unit
+) : Closeable {
+    private var previous: Point? = None
+    private val pinch = scope
+        .transformGesture(area, TransformGestureOptions(enabled = enabled, rotate = false)) {
+            event
+            ->
+            when (event) {
+                case Started(val s) -> magnify(s)
+                case Changed(val s) -> magnify(s)
+                case Ended(val s) -> magnify(s)
+                case Discrete(val s) -> magnify(s)
+                case Cancelled(_, _) -> previous = None
+            }
+        }
+    private val drag = scope
+        .drag(area, DragOptions(DragAxis.Vertical, enabled = enabled, mouse = false)) { event ->
+            when (event) {
+                case Started(val s) -> {
+                    previous = Some(s.start)
+                    move(s)
+                }
+
+                case Moved(val s) -> move(s)
+
+                case Ended(val s) -> {
+                    move(s)
+                    previous = None
+                }
+
+                case Cancelled(_, _) -> previous = None
+            }
+        }
+    private fun magnify(sample: TransformGestureSample) {
+        previous = None
+        if (sample.scaleDelta != 1.0) zoom(sample.scaleDelta, sample.position)
+    }
+    private fun move(sample: DragSample) {
+        val start = previous ?: return
+        if (pinch.isTransforming) return
+        val point = sample.position
+        pan(Point(start.x - point.x, start.y - point.y))
+        previous = Some(point)
+    }
+    public override fun close() {
+        try {
+            drag.close()
+        } finally {
+            pinch.close()
+        }
+    }
+}

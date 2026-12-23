@@ -91,35 +91,60 @@ public class PdfPagePlacement public constructor(
     }
 }
 
+/** Continuous scroll or one page with local scroll extents. */
+public enum PdfViewMode {
+    Continuous, SinglePage
+}
+
 /** A vertical stack. Unknown pages have the first page's dimensions until loaded. */
 internal class PageStack(
     val count: Long,
     first: PdfPageSize,
-    val gap: Double
+    val gap: Double,
+    initialMode: PdfViewMode = PdfViewMode.Continuous
 ) {
     private val sizes = MutableArray<PdfPageSize>(count) { _ -> first }
-    private val top = MutableArray<Double>(count + 1L) { _ -> 0.0 }
-    private var wide = 0.0
+    private val extents = PageIndex(count, first)
+    private var mode = initialMode
+    private var selected = 0L
+    val displayMode: PdfViewMode get() = mode
+    private val single: Boolean get() = mode == PdfViewMode.SinglePage
+    private val wide: Double
+        get() = if (count == 0L)
+            0.0
+        else if (single) width(selected) else extents.width(sideways(turn)) * zoom
+    private fun top(index: Long): Double = if (single)
+        0.0
+    else
+        extents.top(index, sideways(turn), zoom, gap)
+    private fun height(): Double {
+        if (count == 0L) return 0.0
+        if (!single) return top(count) - gap
+        val size = sizes[selected]
+        return (if (sideways(turn)) size.width else size.height) * zoom
+    }
+    fun switchTo(next: PdfViewMode) {
+        if (next == mode) return
+        if (count == 0L) {
+            mode = next
+            return
+        }
+        val page = at(offset.y)
+        val before = placement(page).origin
+        selected = page
+        mode = next
+        val after = placement(page).origin
+        scroll(Point(after.x - before.x, after.y - before.y))
+    }
     var zoom = 1.0
     var turn = PdfTurn.R0
     var offset = Point(0.0, 0.0)
     var viewport = Rect(0.0, 0.0, 0.0, 0.0)
-    init {
-        rebuild()
-    }
 
     private fun width(i: Long): Double = (if (sideways(turn)) sizes[i].height else sizes[i].width) *
         zoom
-    private fun rebuild() {
-        wide = 0.0
-        for (i in 0L..<count) {
-            val h = (if (sideways(turn)) sizes[i].width else sizes[i].height) * zoom
-            top[i + 1L] = top[i] + h + gap
-            wide = max(wide, width(i))
-        }
-    }
     private fun clamp(x: Double, y: Double) {
-        val height = max(0.0, top[count] - gap - viewport.height)
+        val height = max(0.0, height() - viewport.height)
         offset = Point(min(max(0.0, wide - viewport.width), max(0.0, x)), min(height, max(0.0, y)))
     }
     fun resize(box: Rect) {
@@ -145,23 +170,19 @@ internal class PageStack(
     }
     fun go(index: Long) {
         requireView(index >= 0L && index < count, "page out of range")
-        clamp(offset.x, top[index])
+        selected = index
+        clamp(offset.x, top(index))
     }
-    fun at(y: Double): Long {
-        var lo = 0L
-        var hi = count
-        while (lo < hi) {
-            val m = lo + (hi - lo) / 2L
-            if (top[m + 1L] <= y) lo = m + 1L else hi = m
-        }
-        return min(lo, count - 1L)
-    }
+    fun at(y: Double): Long = if (single && count > 0L)
+        selected
+    else
+        extents.at(y, sideways(turn), zoom, gap)
     fun placement(index: Long): PdfPagePlacement {
         val x = viewport.x + (max(wide, viewport.width) - width(index)) * 0.5 - offset.x
         return PdfPagePlacement(
             index,
             sizes[index],
-            Point(x, viewport.y + top[index] - offset.y),
+            Point(x, viewport.y + top(index) - offset.y),
             zoom,
             turn
         )
@@ -187,7 +208,6 @@ internal class PageStack(
         val local = placement(page).pagePoint(anchor)
         zoom = min(32.0, max(0.05, factor))
         turn = rotation
-        rebuild()
         val shifted = placement(page).viewPoint(local)
         scroll(Point(shifted.x - anchor.x, shifted.y - anchor.y))
     }
@@ -206,8 +226,43 @@ internal class PageStack(
         val anchor = at(offset.y)
         val previous = placement(anchor).origin
         sizes[index] = size
-        rebuild()
+        extents.measure(index, size)
         val next = placement(anchor).origin
         scroll(Point(next.x - previous.x, next.y - previous.y))
+    }
+}
+
+internal struct PendingAnchor(val anchor: PageAnchor, val revision: Long)
+
+internal class PageAnchor(
+    private val index: Long,
+    private val page: PdfPoint,
+    private val fraction: Point
+) {
+    init {
+        requireView(
+            page.x.isFinite() &&
+                page.y.isFinite() &&
+                fraction.x >=
+                0.0 &&
+                fraction.x <=
+                1.0 &&
+                fraction.y >=
+                0.0 &&
+                fraction.y <=
+                1.0,
+            "invalid page anchor"
+        )
+    }
+    fun apply(layout: PageStack) {
+        val box = layout.viewport
+        val point = layout.placement(index).viewPoint(page)
+        layout
+            .scroll(
+                Point(
+                    point.x - box.x - box.width * fraction.x,
+                    point.y - box.y - box.height * fraction.y
+                )
+            )
     }
 }

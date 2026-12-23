@@ -121,9 +121,9 @@ internal class SelectionScene(
 }
 
 internal class ReadTicket : Closeable {
-    val canceled = AtomicInt(0)
+    val cancellation = PdfCancellation()
     public override fun close() {
-        canceled.store(1)
+        cancellation.cancel()
     }
 }
 
