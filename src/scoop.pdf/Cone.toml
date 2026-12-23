@@ -1,0 +1,29 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "scoop.pdf"
+version = "0.1.0"
+kind = "library"
+description = "阅读和生成 PDF 共用的页面尺寸、元数据和错误类型"
+categories = ["graphics", "text"]
+keywords = ["PDF", "文档", "图形", "文字"]
+authors = [{ name = "Chen Xu", email = "windoze@0d0a.com" }]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/scoop-lang/scoop-pdf"
+homepage = "https://scoop-lang.org/"
+documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.pdf/README.md"
+readme = "README.md"
+
+[[sources]]
+path = "src"
+
+[[test.sources]]
+path = "tests"
+
+[dependencies]
+"scoop:scoop.core" = "0.1.0"
+
+
+[test-dependencies]
+"scoop:scoop.test" = "0.1.0"

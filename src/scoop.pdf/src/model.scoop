@@ -1,0 +1,33 @@
+package scoop.pdf
+
+/** Page dimensions in points, measured after intrinsic rotation for an existing page. */
+public struct PdfPageSize(val width: Double, val height: Double) {
+    /** Rejects a non-positive or non-finite extent before passing it to a PDF backend. */
+    public fun validate() {
+        if (!width.isFinite() || !height.isFinite() || width <= 0.0 || height <= 0.0)
+            throw IllegalArgumentException(Some("invalid PDF page dimensions"))
+    }
+}
+
+/** An absent PDF Info field remains distinct from a present but empty string. */
+public struct PdfMetadata(
+    val title: String? = None,
+    val author: String? = None,
+    val subject: String? = None,
+    val keywords: String? = None,
+    val creator: String? = None
+)
+
+/** Portable failure categories. The backend code is diagnostic only. */
+public enum PdfError {
+    InvalidDocument, PasswordRequiredOrInvalid, Unsupported, PermissionDenied,
+    PageFailure, TextFailure, LimitExceeded, InputFailure, OutputFailure, BackendFailure
+}
+
+/** An operational PDF error. Illegal arguments and invalid resource states use core exceptions. */
+public class PdfException public constructor(
+    public val kind: PdfError,
+    public val operation: String,
+    public val pageIndex: Long? = None,
+    public val backendCode: Long? = None
+) : Exception(Some(operation))

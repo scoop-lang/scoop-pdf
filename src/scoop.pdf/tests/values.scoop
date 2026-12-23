@@ -1,0 +1,26 @@
+package scoop.pdf.tests
+
+import scoop.pdf.*
+import scoop.test.*
+
+@Test
+private class PdfValueTests {
+    @Test
+    fun dimensions() {
+        PdfPageSize(612.0, 792.0).validate()
+        assertFailsWith<IllegalArgumentException> { PdfPageSize(0.0, 1.0).validate() }
+        assertFailsWith<IllegalArgumentException> { PdfPageSize(100.0, -1.0).validate() }
+        assertFailsWith<IllegalArgumentException> { PdfPageSize(Double.NaN, 1.0).validate() }
+    }
+    @Test
+    fun fields() {
+        val info = PdfMetadata(title = Some(""), creator = Some("例子"))
+        assertEquals("", info.title!!)
+        assertTrue(info.author == None)
+        assertEquals("例子", info.creator!!)
+        val error = PdfException(PdfError.PageFailure, "load", Some(1L), Some(120L))
+        assertEquals(1L, error.pageIndex!!)
+        assertEquals(120L, error.backendCode!!)
+        assertEquals(PdfError.PageFailure, error.kind)
+    }
+}
