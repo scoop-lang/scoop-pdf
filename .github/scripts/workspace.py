@@ -1,6 +1,7 @@
 """Test local workspace members and resolve only third-party code from the registry."""
 
 import argparse
+from contextlib import nullcontext
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,11 @@ import sys
 import tempfile
 import tomllib
 
+from native import headers, pdfium, version_for
+from integration import test_environment
+
+WEB = "wasm32-unknown-wasmgc"
+
 
 def members():
     paths = tomllib.loads(Path("Cone.toml").read_text("utf-8"))["workspace"]["members"]
@@ -18,12 +24,16 @@ def members():
     return {p: tomllib.loads(Path(p, "Cone.toml").read_text("utf-8")) for p in paths}
 
 
-def prepare_graphics(ui, target, sdk, work, version):
-    """Reuse the same header selection as the upstream graphics.text package."""
-    sys.path.insert(0, str(ui.resolve() / ".github/scripts"))
-    from graphics_headers import download, stage
-
+def prepare_inputs(projects, args, work):
+    details = subprocess.check_output(["scoopup", "show"], text=True).splitlines()
+    host = next(line[6:] for line in details if line.startswith("Host: "))
+    if args.target not in (host, WEB):
+        raise ValueError(f"Native test host is {host}, not {args.target}")
+    root = next(line[6:] for line in details if line.startswith("Root: "))
+    sdk = work / "sysroot"
+    shutil.copytree(root, sdk)
     facts = {
+        WEB: {"os": "none", "arch": "wasm32", "env": "wasmgc"},
         "x86_64-unknown-linux-gnu": {"os": "linux", "arch": "x86_64", "env": "gnu"},
         "x86_64-pc-windows-msvc-ucrt": {
             "os": "windows",
@@ -31,62 +41,29 @@ def prepare_graphics(ui, target, sdk, work, version):
             "env": "msvc-ucrt",
         },
         "aarch64-apple-darwin": {"os": "darwin", "arch": "aarch64", "env": "none"},
+        "x86_64-apple-darwin": {"os": "darwin", "arch": "x86_64", "env": "none"},
+        "aarch64-unknown-linux-gnu": {"os": "linux", "arch": "aarch64", "env": "gnu"},
     }
-    plan = {
-        "matrix": {"include": [{"recipes": ["skia"]}]},
-        "targets": [target],
-        "facts": {target: facts[target]},
-    }
-    stage(download(version, work), work, plan, sdk / "lib")
+    providers = {"skia": "writer"}
+    if args.target != WEB:
+        providers["openssl"] = "signature"
+    for component, name in providers.items():
+        version = version_for(projects["src/scoop.pdf." + name], component)
+        folder = work / component
+        folder.mkdir()
+        headers(
+            component, version, {args.target: facts[args.target]}, folder, sdk / "lib"
+        )
+    pdfium(args.target, work / "pdfium", sdk / "lib", args.archive_dir)
+    return ["--sysroot", str(sdk), "--target", args.target], [
+        "--library-path",
+        str(sdk / "lib" / args.target),
+    ]
 
 
 def test(projects, args, work):
     driver = "sco" if os.name == "nt" else "scoop"
-    sdk_args = []
-    version = {
-        data["dependencies"]["scoop:scoop.graphics"]
-        for data in projects.values()
-        if any(
-            isinstance(item, dict)
-            and item.get("sysroot", "").startswith("include/skia")
-            for item in data.get("native", {}).get("include", [])
-        )
-    }
-    if version:
-        if len(version) != 1:
-            raise ValueError("Native packages must select the same graphics headers")
-        show = subprocess.check_output(["scoopup", "show"], text=True)
-        root = next(line[6:] for line in show.splitlines() if line.startswith("Root: "))
-        sdk = work / "sysroot"
-        shutil.copytree(root, sdk)
-        prepare_graphics(args.ui, args.target, sdk, work, version.pop())
-        sdk_args = ["--sysroot", str(sdk)]
-
-    if "src/scoop.pdf.reader" in projects:
-        prefix = work / "pdfium"
-        subprocess.run(
-            [
-                sys.executable,
-                "scripts/prepare_pdfium.py",
-                "--target",
-                args.target,
-                "--output",
-                prefix,
-            ],
-            check=True,
-        )
-        library = (
-            prefix
-            / {
-                "linux": "lib/libpdfium.so",
-                "darwin": "lib/libpdfium.dylib",
-                "win32": "bin/pdfium.dll",
-            }[sys.platform]
-        )
-        if not library.is_file():
-            raise FileNotFoundError(library)
-        os.environ["SCOOP_PDFIUM_LIBRARY"] = str(library)
-
+    sdk_args, library_args = prepare_inputs(projects, args, work)
     workspace = Path("Cone.toml")
     original = workspace.read_bytes()
     try:
@@ -95,15 +72,51 @@ def test(projects, args, work):
             for path, data in projects.items():
                 c = data["cone"]
                 print(f'"{c["group"]}:{c["name"]}" = {{ path = "{path}" }}', file=out)
-        for command in ("check", "test"):
+        subprocess.run(
+            [driver, "check", "--workspace", "--release", *sdk_args], check=True
+        )
+        environment = (
+            nullcontext(None) if args.target == WEB else test_environment(Path.cwd())
+        )
+        with environment as env:
             subprocess.run(
-                [driver, command, "--workspace", "--release", *sdk_args], check=True
+                [driver, "test", "--workspace", "--release", *sdk_args, *library_args],
+                check=True,
+                env=env,
             )
     finally:
         workspace.write_bytes(original)
 
-    if sys.platform == "linux":
-        exercise_examples(driver, projects, work, sdk_args)
+    if sys.platform == "linux" and args.target != WEB:
+        exercise_examples(driver, projects, work, sdk_args + library_args)
+
+
+def example_command(driver, projects, work, sdk_args, example, arguments):
+    root = work / example
+    shutil.copytree(
+        Path("examples", example),
+        root,
+        ignore=shutil.ignore_patterns("target", "Cone.lock"),
+    )
+    required = {
+        "roundtrip": {"scoop.pdf", "scoop.pdf.reader", "scoop.pdf.writer"},
+        "viewer": {"scoop.pdf", "scoop.pdf.reader", "scoop.pdf.ui"},
+        "preview": {
+            "scoop.pdf",
+            "scoop.pdf.reader",
+            "scoop.pdf.ui",
+            "scoop.pdf.remote",
+            "scoop.pdf.signature",
+        },
+    }[example]
+    with (root / "Cone.toml").open("a", encoding="utf-8") as manifest:
+        print("\n[overrides]", file=manifest)
+        for path, data in projects.items():
+            c = data["cone"]
+            if c["name"] in required:
+                src = json.dumps(Path(path).resolve().as_posix())
+                print(f'"{c["group"]}:{c["name"]}" = {{ path = {src} }}', file=manifest)
+    return [driver, "run", root, "--release", *sdk_args, "--", *arguments]
 
 
 def exercise_examples(driver, projects, work, sdk_args):
@@ -111,23 +124,8 @@ def exercise_examples(driver, projects, work, sdk_args):
     pdf = work / "roundtrip.pdf"
 
     def consumer(example):
-        root = work / example
-        shutil.copytree(
-            Path("examples", example),
-            root,
-            ignore=shutil.ignore_patterns("target", "Cone.lock"),
-        )
-        with (root / "Cone.toml").open("a", encoding="utf-8") as manifest:
-            print("\n[overrides]", file=manifest)
-            for path, data in projects.items():
-                c = data["cone"]
-                if example == "roundtrip" and c["name"] == "scoop.pdf.ui":
-                    continue
-                if example == "viewer" and c["name"] == "scoop.pdf.writer":
-                    continue
-                src = json.dumps(Path(path).resolve().as_posix())
-                print(f'"{c["group"]}:{c["name"]}" = {{ path = {src} }}', file=manifest)
-        return [driver, "run", root, "--release", *sdk_args, "--", pdf]
+        args = ["--self-test"] if example == "preview" else [pdf]
+        return example_command(driver, projects, work, sdk_args, example, args)
 
     subprocess.run(consumer("roundtrip"), check=True)
     subprocess.run([sys.executable, "examples/roundtrip/verify.py", pdf], check=True)
@@ -147,6 +145,27 @@ def exercise_examples(driver, projects, work, sdk_args):
         check=True,
         timeout=480,
     )
+    subprocess.run(
+        ["dbus-run-session", "--", "xvfb-run", "-a", *consumer("preview")],
+        env=env,
+        check=True,
+        timeout=900,
+    )
+
+
+def validate_release_targets(projects):
+    """Every platform-specific package ships for the entire locked SDK set."""
+    lock = json.loads(Path("scripts/pdfium.lock.json").read_bytes())
+    targets = set(lock["sha256"])
+    if not targets or not lock["release"]:
+        raise ValueError("Release candidates require a published PDFium SDK")
+    for project in projects.values():
+        cone = project["cone"]
+        if cone["name"] == "scoop.pdf":
+            continue  # Pure value types have no target restrictions.
+        declared = cone["supported-targets"]
+        if set(declared) != targets or len(declared) != len(targets):
+            raise ValueError(f"Target mismatch between {cone['name']} and PDFium SDKs")
 
 
 def main():
@@ -155,10 +174,11 @@ def main():
     commands.add_parser("tags")
     run = commands.add_parser("test")
     run.add_argument("--target", required=True)
-    run.add_argument("--ui", type=Path, required=True)
+    run.add_argument("--archive-dir", type=Path)
     args = parser.parse_args()
     projects = members()
     if args.command == "tags":
+        validate_release_targets(projects)
         tags = []
         for data in projects.values():
             c = data["cone"]

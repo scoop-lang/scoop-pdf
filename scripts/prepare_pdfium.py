@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Fetch a pinned scoop-ui-support SDK. Requires Python 3.10+ and curl for online mode."""
+"""Verify and unpack a pinned static scoop-ui-support SDK. Python 3.10+."""
 
 import argparse
 import hashlib
@@ -39,6 +39,10 @@ def obtain(archive, sha, url, offline):
         payload.replace(archive)
 
 
+def library_path(target):
+    return "lib/scoop_pdfium.lib" if "-msvc-" in target else "lib/libscoop_pdfium.a"
+
+
 def unpack(archive, output, target, lock):
     """Unpack in isolation. Never traverse links or trust a path from the archive."""
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -47,8 +51,13 @@ def unpack(archive, output, target, lock):
         with tarfile.open(archive, "r:xz") as bundle:
             for item in bundle:
                 path = PurePosixPath(item.name)
-                if (path.is_absolute() or ".." in path.parts or ":" in item.name or
-                        "\\" in item.name or not (item.isfile() or item.isdir())):
+                if (
+                    path.is_absolute()
+                    or ".." in path.parts
+                    or ":" in item.name
+                    or "\\" in item.name
+                    or not (item.isfile() or item.isdir())
+                ):
                     raise ValueError(f"Unexpected PDFium entry: {item.name}")
                 if item.isdir():
                     continue
@@ -58,14 +67,7 @@ def unpack(archive, output, target, lock):
                     shutil.copyfileobj(source, out)
                 dest.chmod(0o755 if item.mode & 0o111 else 0o644)
         info = json.loads((staged / "support.json").read_text("utf-8"))
-        if "windows" in target:
-            library = "bin/pdfium.dll"
-        elif "apple-ios" in target:
-            library = "lib/pdfium.framework/pdfium"
-        elif "apple-darwin" in target:
-            library = "lib/libpdfium.dylib"
-        else:
-            library = "lib/libpdfium.so"
+        library = library_path(target)
         expected = {
             "schema": 1,
             "component": "pdfium",
@@ -73,14 +75,28 @@ def unpack(archive, output, target, lock):
             "pdfium": lock["revision"],
             "version": lock["version"],
             "abi": "pdfium-c",
-            "linkage": "framework" if "apple-ios" in target else "shared",
+            "linkage": "static",
             "library": library,
-            "features": {"agg": True, "skia": False, "v8": False, "xfa": False},
+            "features": {
+                "agg": True,
+                "brotli": True,
+                "freetype": True,
+                "skia": False,
+                "v8": False,
+                "xfa": False,
+            },
         }
         for key, value in expected.items():
             if info.get(key) != value:
                 raise ValueError(f"Unexpected PDFium {key} for {target}")
-        for required in [library, "licenses/pdfium/LICENSE", "include/pdfium/fpdfview.h"]:
+        for required in [
+            library,
+            "licenses/pdfium/LICENSE",
+            "include/pdfium/fpdfview.h",
+            "include/pdfium/fpdf_dataavail.h",
+            "include/pdfium/fpdf_signature.h",
+            "include/pdfium/scoop_pdfium.h",
+        ]:
             if not (staged / required).is_file():
                 raise ValueError(f"Incomplete PDFium SDK: {required}")
         if output.is_dir() and not any(output.iterdir()):
@@ -90,26 +106,40 @@ def unpack(archive, output, target, lock):
             for src in staged.rglob("*"):
                 if src.is_file():
                     dst = output / src.relative_to(staged)
-                    if not dst.is_file() or dst.is_symlink() or digest(dst) != digest(src):
-                        raise ValueError(f"Existing output differs: {dst}. Use a fresh directory.")
+                    if (
+                        not dst.is_file()
+                        or dst.is_symlink()
+                        or digest(dst) != digest(src)
+                    ):
+                        raise ValueError(
+                            f"Existing output differs: {dst}. Use a fresh directory."
+                        )
         else:
             staged.rename(output)
         return output / library
 
 
+def prepare(target, output, archive_dir=None, offline=False, lockfile=LOCK):
+    lock = json.loads(lockfile.read_text("utf-8"))
+    if target not in lock["sha256"]:
+        raise ValueError(f"Missing PDFium SDK digest for {target}")
+    filename = f"pdfium-{target}.tar.xz"
+    archive = (archive_dir or Path("target/pdfium/cache")) / filename
+    release = lock.get("release")
+    url = f"{RELEASES}/{release}/{filename}"
+    obtain(archive, lock["sha256"][target], url, offline or not release)
+    return unpack(archive, output.resolve(), target, lock)
+
+
 def main():
-    lock = json.loads(LOCK.read_text("utf-8"))
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--target", required=True, choices=lock["sha256"])
+    parser.add_argument("--target", required=True)
+    parser.add_argument("--lock", type=Path, default=LOCK)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--archive-dir", type=Path, default=Path("target/pdfium/cache"))
     parser.add_argument("--offline", action="store_true")
     args = parser.parse_args()
-    filename = f"pdfium-{args.target}.tar.xz"
-    archive = args.archive_dir / filename
-    url = f"{RELEASES}/{lock['release']}/{filename}"
-    obtain(archive, lock["sha256"][args.target], url, args.offline)
-    print(unpack(archive, args.output.resolve(), args.target, lock))
+    print(prepare(args.target, args.output, args.archive_dir, args.offline, args.lock))
 
 
 if __name__ == "__main__":
