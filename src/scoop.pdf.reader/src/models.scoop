@@ -90,7 +90,9 @@ public struct PdfRenderRequest(
     val annotations: Boolean = false,
     /** Optional stride of the actual output buffer. Must be a multiple of four bytes. */
     val rowBytes: Long? = None,
-    val cancellation: PdfCancellation? = None
+    val cancellation: PdfCancellation? = None,
+    /** Apply print visibility. Requires PdfDocument.highQualityPrint. */
+    val print: Boolean = false
 )
 
 /** Independent opaque BGRA8 rows, top to bottom. */

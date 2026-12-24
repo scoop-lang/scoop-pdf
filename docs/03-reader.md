@@ -54,7 +54,7 @@ openPdf(bytes).use { doc ->
 
 - `openPdf` 复制整份输入。`openPdfFile` 使用 `FPDF_LoadCustomDocument` 和文档持有的文件句柄。文件长度同时受 `maxInputBytes` 和后端 `unsigned long` 偏移宽度限制。每次读取先检查剩余长度，越界或短读会锁存输入错误，后续操作也拒绝交付结果。关闭文档后才释放输入。
 - `openPdfRange` 按块缓存，PDFium 的同步回调只检查可用性或读取已交付的片段。超时、响应长度、强 ETag 与版本一致性由[远程包](../src/scoop.pdf.remote/README.md)处理。
-- `PdfPermissions` 分开描述 `extractText`、`copy`、`accessibility` 和 `print`。实现调用 `FPDF_GetDocPermissions` 获取当前打开身份的权限，再与宿主策略取交集。复制要求同时允许提取。没有独立打印入口或仅无障碍文字读取通道。区分 [FPDF_GetDocPermissions 与 FPDF_GetDocUserPermissions](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdfview.h) 的语义。权限不明时不启用对应操作，不从位图或其他后端补读。
+- `PdfPermissions` 分开描述 `extractText`、`copy`、`accessibility` 和 `print`。实现调用 `FPDF_GetDocPermissions` 获取当前打开身份的权限，再与宿主策略取交集。复制要求同时允许提取。仅无障碍文字读取通道尚未开放。打印用途另检查下述输出质量许可。区分 [FPDF_GetDocPermissions 与 FPDF_GetDocUserPermissions](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdfview.h) 的语义。权限不明时不启用对应操作，不从位图或其他后端补读。
 - `textPage` 返回原文，只在允许提取时开放。`copy` 要求同时允许 `extractText` 和 `copy`。`textPage` 已交付可读取的字符串，宿主若要求禁止复制时连应用代码也拿不到正文，须同时禁止提取。首版 UI 在不允许提取时只显示页面，不通过搜索、调试或语义节点泄露正文。仅允许辅助访问的专用通道需要单独设计、测试后启用。已交给调用方的明文字节不能通过关闭对象收回。
 - `PdfReadLimits` 包括 `maxInputBytes / maxPages / maxBitmapBytes / maxPixels / maxCharsPerPage / maxTextBytesPerPage / maxCopyBytes`。默认依次取 128 MiB、10 万页、64 MiB、1600 万像素、100 万个原生字符记录、16 MiB、8 MiB。所有限额必须为正，回归用例采用较低配置复现超限。平台可更保守，报告实际生效值。宿主缓存预算单独计算。
 
@@ -64,7 +64,7 @@ openPdf(bytes).use { doc ->
 
 | 类型 | 字段与校验 |
 | --- | --- |
-| `PdfRenderRequest` | `pixelsPerUnit: Double` 有限且正，`turn: PdfTurn = R0` 为额外旋转，`region: PdfPixelRect? = None`，`annotations: Boolean = false`，`rowBytes: Long? = None`，`cancellation: PdfCancellation? = None`。自定义行距必须按 4 字节对齐并容纳外扩后整行，默认紧密排列。 |
+| `PdfRenderRequest` | `pixelsPerUnit: Double` 有限且正，`turn: PdfTurn = R0` 为额外旋转，`region: PdfPixelRect? = None`，`annotations: Boolean = false`，`rowBytes: Long? = None`，`cancellation: PdfCancellation? = None`，`print: Boolean = false`。自定义行距必须按 4 字节对齐并容纳外扩后整行，默认紧密排列。 |
 | `PdfPixelRect` | `x, y, width, height: Int`。D 坐标，不允许负原点，宽高严格为正。显式区域须完全位于整页像素框，边缘瓦片由调度器先求交。 |
 | `PdfTile` | `core` 为全局核心区，`source` 为同样大小的缓冲区内矩形，`raster` 为外扩后的像素块。`render` 等同于 `renderTile` 设 `outset = 0` 再取 `raster`。 |
 | `PdfRaster` | `documentId: PdfDocumentId`、`pageIndex: Long`、`region: PdfPixelRect`、`width: Int`、`height: Int`、`rowBytes: Long`。宽高须和实际区域一致。`pixels: Array<Byte>` 独立拥有。原点为 region 左上角，完整字节数为 `rowBytes × height`。 |
@@ -72,6 +72,14 @@ openPdf(bytes).use { doc ->
 首版固定白色背景、不透明、按自上向下的 BGRA8 行返回。使用明确的 `FPDFBitmap_BGRA` 布局，先填白色，再按[页矩阵](02-pages.md#mapping)绘制，最终验证或统一 alpha 为 255，填充字节清零。UI 端用 `PixelFormat.Bgra8`、`PixelAlpha.Opaque` 和实际行距。透明输出、色彩管理和印刷校样另列能力，不能把带未使用通道的 BGRx 当作直通 alpha。`annotations=true` 只请求后端支持的静态外观，不包含表单编辑和弹窗交互。
 
 单次原生绘制不具备完整的错误返回值。`FPDF_RenderPageBitmapWithMatrix` 返回 void。成功只表示输入、分配和调用通过可观察的检查。不能因为一片白色就判为失败，也不能对未支持的外观声称完全还原。需要可取消的分段绘制时单独评估 [progressive API](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdf_progressive.h) 的变换、裁剪与释放限制。
+
+## 打印输出
+
+`PdfDocument.highQualityPrint` 在打开时根据当前身份和宿主策略计算。宿主禁止打印或第 3 位未授权时为 false。无加密文档与安全处理器修订 2 的打印质量沿用打印许可。修订 3 及以上还需允许第 12 位，其余无法确认的修订保守拒绝。参见 [PDFium 接口](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdfview.h) 和 [Chromium 权限判断](https://chromium.googlesource.com/chromium/src/+/main/pdf/pdfium/pdfium_permissions.cc)。
+
+`render` 和 `renderTile` 在 `print = true` 时要求上述许可，拒绝时抛出 `PdfError.PermissionDenied`。仅允许低质量打印时继续支持屏幕预览。打印使用 PDFium 的 `FPDF_PRINTING`，`annotations = true` 时按打印标志绘制可打印批注和 AcroForm 控件，屏幕专用控件不进入输出。打印和预览的缓存必须分开。调用者应根据输入限额按条带送页。
+
+Windows 目标另外提供 `@Unsafe PdfDocument.tryPrintPageToHdc(index, hdc, destination, annotations, cancellation)`，调用者在已打开的打印页内独占有效 HDC。目标矩形使用打印设备坐标，允许裁剪时原点可为负值。函数不接管 HDC 或打印作业。返回 false 表示尚未绘制，调用方可改用打印条带。成功绘制返回 true。原生绘制中报错或被取消后需中止当前作业，不能再次覆盖同一页。
 
 ## 取消、所有权与线程
 

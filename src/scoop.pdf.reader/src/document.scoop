@@ -68,6 +68,12 @@ public fun openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions(
         }
     }
 
+/** PDF 1.7, table 3.20. Revision 2 has a single permission for printing. */
+internal fun highQualityAllowed(flags: Long, revision: Int, policy: Boolean): Boolean {
+    if (!policy || (flags and 4L) == 0L) return false
+    return revision == -1 || revision == 2 || (revision >= 3 && (flags and 2048L) != 0L)
+}
+
 internal fun openSource(
     options: PdfOpenOptions,
     ranges: RangeLoader? = None,
@@ -89,6 +95,7 @@ internal fun openSource(
             if (pages < 0L) throw PdfException(PdfError.InvalidDocument, "invalid PDF page count")
             checkLimits(pages <= limits.maxPages, "too many PDF pages")
             val flags = permissionsOf(pointer)
+            val revision = securityRevision(pointer)
             checkInput(pointer)
             checkCancellation(options.cancellation)
             val policy = options.permissions ?: PdfPermissions(true, true, true, true)
@@ -102,6 +109,7 @@ internal fun openSource(
                     (flags and 512L) != 0L && policy.accessibility,
                     (flags and 4L) != 0L && policy.print
                 ),
+                highQualityAllowed(flags, revision, policy.print),
                 limits,
                 ranges,
                 options.readingOrder,
@@ -119,6 +127,8 @@ public class PdfDocument internal constructor(
     private val pointer: Ptr<Unit>,
     public val pageCount: Long,
     public val permissions: PdfPermissions,
+    /** Whether printing without a quality restriction is permitted for this open identity. */
+    public val highQualityPrint: Boolean,
     public val limits: PdfReadLimits,
     private val ranges: RangeLoader? = None,
     public val readingOrder: PdfReadingOrder = PdfReadingOrder.Native,
@@ -264,6 +274,26 @@ public class PdfDocument internal constructor(
         }
     }
 
+    private fun checkPrint(index: Long) {
+        if (!highQualityPrint)
+            throw PdfException(PdfError.PermissionDenied, "print PDF page", Some(index))
+    }
+
+    /** Internal synchronous access only. The native call must not retain the document. */
+    @Unsafe
+    internal fun printSource(
+        index: Long,
+        annotations: Boolean,
+        cancellation: PdfCancellation?
+    ): Ptr<Unit> {
+        checkIndex(index)
+        checkCancellation(cancellation)
+        checkPrint(index)
+        pageInfo(index, cancellation)
+        if (annotations) ranges?.require(pointer, -3, cancellation)
+        return pointer
+    }
+
     /** Render only the requested tile, without allocating a full-page intermediate bitmap. */
     public fun render(index: Long, request: PdfRenderRequest): PdfRaster = renderTile(
         index,
@@ -276,6 +306,7 @@ public class PdfDocument internal constructor(
     public fun renderTile(index: Long, request: PdfRenderRequest, outset: Int = 2): PdfTile {
         checkIndex(index)
         checkCancellation(request.cancellation)
+        if (request.print) checkPrint(index)
         val info = pageInfo(index, request.cancellation)
         val region = info.tileRegion(request, outset)
         if (request.annotations) ranges?.require(pointer, -3, request.cancellation)

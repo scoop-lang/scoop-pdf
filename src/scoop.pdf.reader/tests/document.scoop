@@ -123,3 +123,31 @@ private class ReaderTests {
             }
     }
 }
+
+@Test
+private class PrintPermissionTests {
+    @Test
+    fun permissionRevisionsAndHostPolicy() {
+        assertTrue(highQualityAllowed(4L, 2, true))
+        assertFalse(highQualityAllowed(4L, 3, true))
+        assertFalse(highQualityAllowed(2048L, 6, true))
+        assertTrue(highQualityAllowed(2052L, 6, true))
+        assertFalse(highQualityAllowed(2052L, 6, false))
+        assertFalse(highQualityAllowed(2052L, 0, true))
+        val request = PdfRenderRequest(1.0, print = true)
+        openPdf(sample())
+            .use { doc ->
+                assertTrue(doc.highQualityPrint)
+                assertEquals(300, doc.render(0L, request).width)
+            }
+        val options = PdfOpenOptions(permissions = Some(PdfPermissions(true, true, true, false)))
+        openPdf(sample(), options)
+            .use { doc ->
+                assertFalse(doc.highQualityPrint)
+                assertEquals(300, doc.render(0L, request.{print: false}).width)
+                val failure = assertFailsWith<PdfException> { doc.renderTile(0L, request) }
+                assertEquals(PdfError.PermissionDenied, failure.kind)
+                assertEquals(Some(0L), failure.pageIndex)
+            }
+    }
+}

@@ -32,6 +32,7 @@ private class InputTests {
                 assertFalse(doc.permissions.extractText)
                 assertFalse(doc.permissions.copy)
                 assertFalse(doc.permissions.print)
+                assertFalse(doc.highQualityPrint)
                 assertEquals(72, doc.render(0L, PdfRenderRequest(1.0)).width)
                 assertEquals(
                     PdfError.PermissionDenied,
@@ -47,6 +48,7 @@ private class InputTests {
             .use { doc ->
                 assertTrue(doc.permissions.copy)
                 assertTrue(doc.permissions.print)
+                assertTrue(doc.highQualityPrint)
                 assertEquals(PdfTextStatus.Empty, doc.textPage(0L).status)
             }
         val policy = PdfPermissions(true, false, false, false)

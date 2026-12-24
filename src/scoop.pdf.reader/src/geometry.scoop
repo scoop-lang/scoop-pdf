@@ -328,6 +328,7 @@ internal fun rasterize(
                         r.height,
                         transform,
                         request.annotations,
+                        request.print,
                         stride.toInt(),
                         data,
                         count
