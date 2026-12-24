@@ -25,6 +25,7 @@ internal class Acceptance {
         val doc = owner.current.value ?: return
         when (step) {
             case Open -> {
+                owner.launch.checkStage = "反向跨页选择"
                 expect(reading.count == 3L && doc.outline.size == 3L, "未读出三页文稿和大纲")
                 expect(view.selectAll(), "全选")
                 val range = view.selection ?: throw IllegalStateException(Some("无法读取选区"))
@@ -57,6 +58,7 @@ internal class Acceptance {
             case ReadSelection -> Unit
 
             case Search -> {
+                owner.launch.checkStage = "查找"
                 val found = view.searchProgress ?: throw IllegalStateException(Some("查找未启动"))
                 if (!found.complete) return
                 expect(found.matchCount >= 3L, "跨页查找")
@@ -65,6 +67,7 @@ internal class Acceptance {
             }
 
             case Mark -> {
+                owner.launch.checkStage = "高亮"
                 expect(reading.selected, "选中查找结果")
                 step = Step.Ink
                 owner.search.replaceAll("")
@@ -74,6 +77,7 @@ internal class Acceptance {
             }
 
             case Ink -> {
+                owner.launch.checkStage = "手写"
                 expect(owner.dirty.value && owner.history?.canUndo == Some(true), "记录高亮修订")
                 step = Step.Undo
                 owner.chooseTool(Tool.Ink)
@@ -87,17 +91,20 @@ internal class Acceptance {
             }
 
             case Undo -> {
+                owner.launch.checkStage = "撤销"
                 step = Step.Redo
                 owner.travel(true)
             }
 
             case Redo -> {
+                owner.launch.checkStage = "重做"
                 expect(owner.history?.canRedo == Some(true), "撤销手写")
                 step = Step.FollowLink
                 owner.travel(false)
             }
 
             case FollowLink -> {
+                owner.launch.checkStage = "链接跳转"
                 step = Step.FollowBookmark
                 owner.toggleMarkup()
                 owner
@@ -125,6 +132,7 @@ internal class Acceptance {
             }
 
             case FollowBookmark -> {
+                owner.launch.checkStage = "大纲跳转"
                 expect(reading.page == 1L, "链接跳转")
                 step = Step.Fill
                 owner.outline.value = true
@@ -132,6 +140,7 @@ internal class Acceptance {
             }
 
             case Fill -> {
+                owner.launch.checkStage = "填写表单"
                 expect(reading.page == 2L, "大纲跳转")
                 step = Step.Organize
                 owner.outline.value = false
@@ -139,17 +148,20 @@ internal class Acceptance {
             }
 
             case Organize -> {
+                owner.launch.checkStage = "插入页面"
                 step = Step.Rotate
                 owner.insertPage()
             }
 
             case Rotate -> {
+                owner.launch.checkStage = "旋转页面"
                 expect(reading.count == 4L && reading.page == 3L, "插入空白页")
                 step = Step.Navigate
                 owner.rotatePage()
             }
 
             case Navigate -> {
+                owner.launch.checkStage = "单页导航和缩放"
                 step = Step.Save
                 pages.toggleMode()
                 owner.jump(1L)
@@ -158,6 +170,7 @@ internal class Acceptance {
             }
 
             case Save -> {
+                owner.launch.checkStage = "另存并回读"
                 expect(
                     view.currentPage ==
                         Some(1L) &&

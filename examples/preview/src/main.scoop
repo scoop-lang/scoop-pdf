@@ -8,6 +8,7 @@ import scoop.window.*
 internal class Launch(val input: String?, val selfTest: Boolean) {
     var owner: Preview? = None
     var passed = false
+    var checkStage = "启动窗口"
 
     fun close() {
         when (owner) {
@@ -24,6 +25,16 @@ fun main(args: Array<String>): Int {
     }
     val test = args.size == 2L && args[1L] == "--self-test"
     val launch = Launch(if (args.size == 2L && !test) Some(args[1L]) else None, test)
+    try {
+        runWindow(launch)
+    } catch (error: Exception) {
+        if (test) println("预览自检 · " + launch.checkStage + " · " + (error.message ?: "无异常消息"))
+        throw error
+    }
+    return if (test && !launch.passed) 1 else 0
+}
+
+private fun runWindow(launch: Launch) {
     context(ThemeSource(macosTheme())) {
         UiHost { host, active, event ->
             when (event) {
@@ -58,5 +69,4 @@ fun main(args: Array<String>): Int {
                     .run(host)
             }
     }
-    return if (test && !launch.passed) 1 else 0
 }

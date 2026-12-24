@@ -141,7 +141,9 @@ def build_examples(driver, projects, work, target, sdk_args):
     # Compile the shared dependency graph once. Window timeouts cover only execution.
     root, cones = stage_examples(projects, work, ["roundtrip", "viewer", "preview"])
     subprocess.run(
-        [driver, "build", "--workspace", "--release", *sdk_args], cwd=root, check=True
+        [driver, "build", "--workspace", "--release", "--enable-stack-trace=true", *sdk_args],
+        cwd=root,
+        check=True,
     )
     products = root / "target" / target / "release"
     return {
@@ -159,10 +161,9 @@ def exercise_examples(driver, projects, work, target, sdk_args):
     env = dict(
         os.environ, GDK_BACKEND="x11", LIBGL_ALWAYS_SOFTWARE="1", SCOOP_RENDERER="gles"
     )
-    for command in (
-        [tools["viewer"], pdf, "--self-test"],
-        [tools["preview"], "--self-test"],
-    ):
+
+    def exercise_window(name, *args):
+        command = [tools[name], *args, "--self-test"]
         print(f"Starting {command[0].name} window acceptance", flush=True)
         subprocess.run(
             ["dbus-run-session", "--", "xvfb-run", "-a", *command],
@@ -170,6 +171,13 @@ def exercise_examples(driver, projects, work, target, sdk_args):
             check=True,
             timeout=120,
         )
+
+    exercise_window("viewer", pdf)
+    # Each fresh process gets a different ordering of worker and display callbacks.
+    # Every pass is mandatory. Never retry away an intermittent failure.
+    for index in range(3):
+        print(f"Preview session {index + 1}/3", flush=True)
+        exercise_window("preview")
 
 
 def validate_release_targets(projects):
