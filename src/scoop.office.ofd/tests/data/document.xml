@@ -1,0 +1,13 @@
+<ofd:Document xmlns:ofd="http://www.ofdspec.org/2016">
+  <ofd:CommonData>
+    <ofd:MaxUnitID>30</ofd:MaxUnitID>
+    <ofd:PageArea><ofd:PhysicalBox>5 5 50.8 38.1</ofd:PhysicalBox></ofd:PageArea>
+    <ofd:PublicRes>Public.xml</ofd:PublicRes>
+    <ofd:TemplatePage ID="6" BaseLoc="Template.xml" ZOrder="Background"/>
+  </ofd:CommonData>
+  <ofd:Pages>
+    <ofd:Page ID="7" BaseLoc="Pages/1.xml"/>
+    <ofd:Page ID="8" BaseLoc="/Doc/Pages/2.xml"/>
+  </ofd:Pages>
+  <ofd:Attachments>Unused.xml</ofd:Attachments>
+</ofd:Document>

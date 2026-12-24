@@ -1,0 +1,10 @@
+<Res xmlns="http://www.ofdspec.org/2016" BaseLoc="Assets">
+  <Fonts><Font ID="1" FontName="PDF Test"><FontFile>Roboto-Regular.ttf</FontFile></Font></Fonts>
+  <DrawParams>
+    <DrawParam ID="2"><FillColor Value="0 0 255"/></DrawParam>
+    <DrawParam ID="3" Relative="2" LineWidth="0.1"/>
+  </DrawParams>
+  <MultiMedias>
+    <MultiMedia ID="4" Type="Image"><MediaFile>broken.png</MediaFile></MultiMedia>
+  </MultiMedias>
+</Res>

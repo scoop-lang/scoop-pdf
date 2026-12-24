@@ -1,0 +1,93 @@
+package scoop.office.ofd
+
+import scoop.archive.*
+import scoop.archive.zip.*
+import scoop.collections.ArrayList
+import scoop.compiler.includeBytes
+import scoop.graphics.Image
+import scoop.graphics.text.FontCollection
+import scoop.pdf.reader.*
+import scoop.test.*
+import scoop.text.*
+
+internal fun sampleOfd(): Array<Byte> {
+    val bytes = ArchiveByteSink()
+    val media = "<Res BaseLoc='Assets'><MultiMedias><MultiMedia ID='4' Type='Image'>" +
+        "<MediaFile>green.png</MediaFile></MultiMedia></MultiMedias></Res>"
+    val index = "<a:OFD xmlns:a='http://www.ofdspec.org/2016'><a:DocBody>" +
+        "<a:DocRoot>Doc/Document.xml</a:DocRoot><a:Signatures>ignored.xml</a:Signatures>" +
+        "</a:DocBody></a:OFD>"
+    val pixel = Image.fromRgba(1, 1, [0, 255.toByte(), 0, 255.toByte()]).use { it.encodePng() }
+    ZipArchive
+        .create(bytes)
+        .use { zip ->
+            zip.addFile("Doc/Document.xml", includeBytes("data/document.xml"))
+            zip.addFile("Doc/Public.xml", includeBytes("data/public.xml"))
+            zip.addFile("Doc/TEMPLATE.xml", includeBytes("data/template.xml"))
+            zip.addFile("Doc/Pages/1.xml", includeBytes("data/page.xml"))
+            zip.addFile("Doc/Pages/2.xml", includeBytes("data/image.xml"))
+            zip.addFile("Doc/media.xml", media.toByteArray())
+            zip.addFile("Doc/Assets/green.png", pixel)
+            zip.addFile("Doc/Assets/broken.png", [1, 2, 3])
+            zip.addFile("Doc/Assets/Roboto-Regular.ttf", includeBytes("data/Roboto-Regular.ttf"))
+            zip.addFile("ignored.xml", "<not-xml".toByteArray())
+            zip.addFile("OFD.xml", index.toByteArray())
+            zip.finish()
+        }
+    return bytes.toByteArray()
+}
+
+private fun PdfRaster.channel(x: Long, y: Long, offset: Long): Int = pixels[
+    rowBytes * y + x * 4L + offset
+]
+    .toInt() and
+    255
+
+@Test
+private class ConversionTests {
+    @Test
+    fun pageAppearanceAndUnsupportedObjects() {
+        val warnings = ArrayList<OfdWarning>()
+        val result = FontCollection(false)
+            .use { fonts ->
+                val options = OfdOptions(
+                    fonts = Some(fonts),
+                    onWarning = { warning -> warnings.add(warning) }
+                )
+                val output = openOfd(sampleOfd()).toPdf(options)
+                assertEquals(0L, fonts.revision)
+                output
+            }
+        assertEquals(3L, warnings.size)
+        assertEquals(2L, result.pageCount)
+        openPdf(result.bytes)
+            .use { pdf ->
+                val first = pdf.render(0L, PdfRenderRequest(1.0))
+                assertEquals(144, first.width)
+                assertEquals(108, first.height)
+                // A blue object over a red template, clipped to its own boundary.
+                assertEquals(255, first.channel(15L, 15L, 0L))
+                assertEquals(0, first.channel(15L, 15L, 2L))
+                assertEquals(255, first.channel(40L, 15L, 2L))
+                assertTrue(pdf.textPage(0L).text.replace(" ", "").contains("OFD"))
+                val second = pdf.render(1L, PdfRenderRequest(1.0))
+                assertEquals(72, second.width)
+                assertEquals(72, second.height)
+                // SkPDF and PDFium may round a resampled channel by a few levels.
+                assertTrue(second.channel(20L, 20L, 1L) >= 250)
+                assertTrue(second.channel(20L, 20L, 2L) <= 5)
+                assertEquals(255, second.channel(45L, 45L, 2L))
+            }
+    }
+
+    @Test
+    fun streamsAndMissingRoot() {
+        val sink = ArchiveByteSink()
+        val summary = openOfd(ArchiveByteSource(sampleOfd())).writePdfTo(sink)
+        assertEquals(sink.toByteArray().size, summary.byteCount)
+        openPdf(sink.toByteArray()).use { pdf -> assertEquals(2L, pdf.pageCount) }
+        val empty = ArchiveByteSink()
+        ZipArchive.create(empty).use { it.finish() }
+        assertFailsWith<OfdException> { openOfd(empty.toByteArray()) }
+    }
+}

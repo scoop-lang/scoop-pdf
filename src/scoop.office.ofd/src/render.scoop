@@ -1,0 +1,120 @@
+package scoop.office.ofd
+
+import scoop.flatMap
+import scoop.collections.HashMap
+import scoop.graphics.*
+import scoop.graphics.text.FontCollection
+import scoop.pdf.PdfPageSize
+import scoop.pdf.writer.*
+import scoop.xml.XmlElement
+
+internal val pointsPerMm = 72.0 / 25.4
+
+private fun physicalBox(area: XmlElement?): Rect? = box(
+    area.flatMap { it.child("PhysicalBox") }?.textContent ?: ""
+)
+
+/** One DocBody, one isolated font collection, one resource namespace. */
+internal class DocumentRenderer(
+    val parts: Parts,
+    private val root: String,
+    val options: OfdOptions,
+    val fonts: FontCollection
+) {
+    private val registered = HashMap<String, String>()
+    private val shared = Resources()
+    private val templates = HashMap<String, XmlElement>()
+    private val base = directory(root)
+
+    fun warn(part: String, detail: String) {
+        options.onWarning(OfdWarning(part, detail))
+    }
+
+    fun register(file: String, fallback: String): String {
+        val alias = "OFD/" + file
+        when (registered[file]) {
+            case Some(val family) -> return family
+            case None -> Unit
+        }
+        val bytes = when (parts.bytes(file)) {
+            case Some(val data) -> data
+
+            case None -> {
+                warn(file, "missing embedded font")
+                return fallback
+            }
+        }
+        try {
+            fonts.register(bytes, alias)
+        } catch (_: IllegalArgumentException) {
+            warn(file, "invalid embedded font")
+            return fallback
+        } catch (_: GraphicsException) {
+            warn(file, "unsupported embedded font")
+            return fallback
+        }
+        registered.put(file, alias)
+        return alias
+    }
+
+    fun draw(writer: PdfWriter, document: XmlElement): Long {
+        val common = document.child("CommonData")
+        val defaultBox = physicalBox(common.flatMap { it.child("PageArea") })
+        for (item in common?.elements() ?: []) {
+            when (item.localName) {
+                case "TemplatePage" -> templates.put(item.attribute("ID") ?: continue, item)
+                case "PublicRes" -> shared.load(this, resolve(base, item.textContent))
+                case "DocumentRes" -> shared.load(this, resolve(base, item.textContent))
+                else -> Unit
+            }
+        }
+        val pages = document.child("Pages") ?: return 0L
+        var count = 0L
+        for (entry in pages.elements()) {
+            if (entry.localName != "Page") continue
+            val path = resolve(base, entry.attribute("BaseLoc") ?: "")
+            val page = parts.xml(path, options) ?: continue
+            val area = physicalBox(page.child("Area")) ?: defaultBox ?: Rect(0.0, 0.0, 210.0, 297.0)
+            val size = PdfPageSize(area.width * pointsPerMm, area.height * pointsPerMm)
+            writer
+                .page(size) { output ->
+                    val canvas = output.canvas
+                    canvas.scale(pointsPerMm, pointsPerMm)
+                    canvas.translate(-area.x, -area.y)
+                    drawTemplates(output, page, false)
+                    content(output, path, page)
+                    drawTemplates(output, page, true)
+                }
+            count += 1L
+        }
+        return count
+    }
+
+    private fun drawTemplates(output: PdfPageWriter, page: XmlElement, foreground: Boolean) {
+        for (ref in page.elements()) {
+            if (ref.localName != "Template") continue
+            val id = ref.attribute("TemplateID") ?: ""
+            if (!templates.containsKey(id)) {
+                if (!foreground) warn(root, "unknown page template " + id)
+                continue
+            }
+            val template = templates[id]!!
+            val order = ref.attribute("ZOrder") ?: template.attribute("ZOrder") ?: "Background"
+            if ((order == "Foreground") != foreground) continue
+            val path = resolve(base, template.attribute("BaseLoc") ?: "")
+            val layer = parts.xml(path, options) ?: continue
+            // Template content is terminal. Never recursively follow template links.
+            content(output, path, layer)
+        }
+    }
+
+    private fun content(output: PdfPageWriter, path: String, page: XmlElement) {
+        val content = page.child("Content") ?: return
+        val resources = Resources(Some(shared))
+        for (part in page.elements()) {
+            if (part.localName == "PageRes")
+                resources.load(this, resolve(directory(path), part.textContent))
+        }
+        PagePainter(this, path, output, resources).draw(content)
+    }
+}

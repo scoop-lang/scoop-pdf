@@ -1,0 +1,59 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "scoop.office.ofd"
+version = "0.1.0"
+kind = "library"
+description = "读取 OFD 版式文档并转换为 PDF"
+categories = ["graphics", "text"]
+keywords = ["OFD", "PDF", "文档", "发票", "转换"]
+authors = [{ name = "Chen Xu", email = "windoze@0d0a.com" }]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/scoop-lang/scoop-pdf"
+homepage = "https://scoop-lang.org/"
+documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.office.ofd/README.md"
+readme = "README.md"
+supported-targets = [
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-ohos",
+    "wasm32-unknown-wasmgc",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc-ucrt",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-w64-windows-llvm-mingw-msvcrt",
+    "x86_64-w64-windows-llvm-mingw-ucrt",
+]
+
+[[sources]]
+path = "src"
+
+[[sources]]
+path = "platform/native"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[test.sources]]
+path = "tests"
+
+[[test.sources]]
+path = "platform/test"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[dependencies]
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.1.2"
+"scoop:scoop.archive" = "0.1.0"
+"scoop:scoop.archive.zip" = "0.1.0"
+"scoop:scoop.xml" = "0.1.0"
+"scoop:scoop.platform" = "0.1.6"
+"scoop:scoop.graphics" = "0.1.9"
+"scoop:scoop.graphics.text" = "0.1.7"
+"scoop:scoop.pdf" = "0.1.1"
+"scoop:scoop.pdf.writer" = "0.1.2"
+
+[test-dependencies]
+"scoop:scoop.test" = "0.1.0"
+"scoop:scoop.pdf.reader" = "0.1.1"

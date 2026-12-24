@@ -1,0 +1,134 @@
+package scoop.office.ofd
+
+import scoop.map
+import scoop.collections.ArrayList
+import scoop.graphics.*
+import scoop.text.*
+import scoop.xml.XmlElement
+
+/** Single pass over XML whitespace. Path commands may adjoin their operands. */
+internal fun tokens(value: String, commands: Boolean = false): Array<String> {
+    val words = ArrayList<String>()
+    var token = StringBuilder()
+    var occupied = false
+    for (ch in value) {
+        val space = ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'
+        val command = commands && ch >= 'A' && ch <= 'Z' && ch != 'E'
+        if (space || command) {
+            if (occupied) {
+                words.add(token.toString())
+                token = StringBuilder()
+                occupied = false
+            }
+            if (command) words.add(ch.toString())
+        } else {
+            token.append(ch)
+            occupied = true
+        }
+    }
+    if (occupied) words.add(token.toString())
+    return words.toArray()
+}
+
+internal fun number(text: String): Double? {
+    val n = text.toDoubleOrNone() ?: return None
+    return if (n.isFinite() && n >= -1000000.0 && n <= 1000000.0) Some(n) else None
+}
+
+internal fun XmlElement.scalar(key: String, fallback: Double): Double = number(
+    attribute(key) ?: ""
+) ?:
+    fallback
+
+internal fun XmlElement.flag(name: String, fallback: Boolean): Boolean = when (attribute(name) ?: ""
+) {
+    case "false" -> false
+    case "0" -> false
+    case "true" -> true
+    case "1" -> true
+    else -> fallback
+}
+
+internal fun box(value: String): Rect? {
+    val terms = tokens(value)
+    if (terms.size != 4L) return None
+    val width = number(terms[2L]) ?: return None
+    val height = number(terms[3L]) ?: return None
+    if (width <= 0.0 || height <= 0.0) return None
+    return Some(
+        Rect(number(terms[0L]) ?: return None, number(terms[1L]) ?: return None, width, height)
+    )
+}
+
+internal fun matrix(value: String): Transform? {
+    val m = tokens(value)
+    if (m.size != 6L) return None
+    return Some(
+        Transform(
+            number(m[0L]) ?: return None, number(m[1L]) ?: return None,
+            number(m[2L]) ?: return None, number(m[3L]) ?: return None,
+            number(m[4L]) ?: return None, number(m[5L]) ?: return None
+        )
+    )
+}
+
+private fun channel(value: Double): Double = if (value <= 0.0)
+    0.0
+else if (value >= 255.0) 1.0 else value / 255.0
+
+internal fun XmlElement.opacity(): Double = channel(scalar("Alpha", 255.0))
+
+private fun component(token: String): Double {
+    if (token.startsWith('#')) return channel((token.substring(1L).toIntOrNone(16) ?: 0).toDouble())
+    return channel(number(token) ?: 0.0)
+}
+
+private fun paintColor(element: XmlElement): Color {
+    val values = tokens(element.attribute("Value") ?: "")
+    val opacity = element.opacity()
+    if (values.size == 1L) {
+        val grey = component(values[0L])
+        return Color(grey, grey, grey, opacity)
+    }
+    // An unsupported shading or pattern must not turn into an opaque black panel.
+    if (values.size < 3L) return Color.Transparent
+    val a = component(values[0L])
+    val b = component(values[1L])
+    val c = component(values[2L])
+    if (values.size == 4L) {
+        val k = 1.0 - component(values[3L])
+        return Color((1.0 - a) * k, (1.0 - b) * k, (1.0 - c) * k, opacity)
+    }
+    return Color(a, b, c, opacity)
+}
+
+/** Missing properties inherit independently from the object's DrawParam and layer. */
+internal struct Style(
+    val fill: Color = Color.Black,
+    val stroke: Color = Color.Black,
+    val width: Double = 0.353
+) {
+    fun overrideWith(node: XmlElement): Style {
+        val lineWidth = node.scalar("LineWidth", width)
+        return Style(
+            node.child("FillColor").map { paintColor(it) } ?: fill,
+            node.child("StrokeColor").map { paintColor(it) } ?: stroke,
+            if (lineWidth < 0.0) width else lineWidth
+        )
+    }
+
+    fun resolve(node: XmlElement, resources: Resources): Style {
+        var style = this
+        var id = node.attribute("DrawParam") ?: return overrideWith(node)
+        val chain = ArrayList<XmlElement>()
+        // Bound malformed or cyclic Relative references without dropping the object.
+        while (id != "" && chain.size < 16L) {
+            val parameter = resources.parameter(id) ?: break
+            chain.add(parameter)
+            id = parameter.attribute("Relative") ?: ""
+        }
+        while (chain.size > 0L)
+            style = style.overrideWith(chain.removeAt(chain.size - 1L))
+        return style.overrideWith(node)
+    }
+}

@@ -1,0 +1,23 @@
+<Page xmlns="http://www.ofdspec.org/2016">
+  <Template TemplateID="6"/>
+  <Content>
+    <Layer ID="10">
+      <PathObject ID="11" Boundary="7 7 10 8" DrawParam="3" Fill="true" Stroke="false">
+        <AbbreviatedData>M 0 0 L16 0 L16 12 L0 12 C</AbbreviatedData>
+      </PathObject>
+      <CompositeObject ID="12" Boundary="5 5 20 20" ResourceID="99"/>
+      <ImageObject ID="13" Boundary="5 5 20 20" ResourceID="4" CTM="20 0 0 20 0 0"/>
+      <PathObject ID="14" Boundary="5 5 20 20">
+        <AbbreviatedData>M 1 1 B 2 3</AbbreviatedData>
+      </PathObject>
+      <PageBlock ID="15">
+        <TextObject ID="16" Boundary="10 20 35 12" Font="1" Size="5">
+          <TextCode X="2" Y="7" DeltaX="g 2 4" DeltaY="0 0">OFD</TextCode>
+        </TextObject>
+      </PageBlock>
+      <PathObject ID="17" Visible="false" Boundary="5 5 40 30" Fill="true">
+        <AbbreviatedData>M0 0 L40 0 L40 30 L0 30 C</AbbreviatedData>
+      </PathObject>
+    </Layer>
+  </Content>
+</Page>

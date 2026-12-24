@@ -15,8 +15,9 @@
 | [scoop.pdf.writer](src/scoop.pdf.writer/README.md) | 页画布、同宽分页、带源文字、图片、矢量、结构和链接 | `scoop.graphics` 携带的 SkPDF |
 | [scoop.pdf.ui](src/scoop.pdf.ui/README.md) | 单页及连续阅读、缩放旋转、检索、跨页选择、复制和只读语义 | reader 与 Scoop UI |
 | [scoop.pdf.layout](src/scoop.pdf.layout/README.md) | 从 `ParagraphFragment` 或 `Pagination` 导出多栏、续排、注音与行内对象 | writer 与 `scoop.text.layout.skia` |
+| [scoop.office.ofd](src/scoop.office.ofd/README.md) | 将 OFD 的可见页面转成 PDF 字节、文件或字节流 | XML、ZIP 和 PDF writer，转换时无需 PDFium |
 
-本页描述当前源码。公共值、reader、ui 和 layout 的版本为 0.1.1，writer 为 0.1.2，remote、signature 为 0.1.0。生成端可单独使用，布局适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text)。
+本页描述当前源码。公共值、reader、ui 和 layout 的版本为 0.1.1，writer 为 0.1.2，remote、signature 和 office.ofd 为 0.1.0。生成端可单独使用，布局适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text)。
 
 ## 运行示例
 

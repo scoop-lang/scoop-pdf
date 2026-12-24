@@ -1,0 +1,9 @@
+<Page xmlns="http://www.ofdspec.org/2016">
+  <Area><PhysicalBox>0 0 25.4 25.4</PhysicalBox></Area>
+  <PageRes>../media.xml</PageRes>
+  <Content>
+    <Layer ID="21">
+      <ImageObject ID="22" Boundary="2 2 20 20" ResourceID="4" CTM="8 0 0 8 2 2"/>
+    </Layer>
+  </Content>
+</Page>
