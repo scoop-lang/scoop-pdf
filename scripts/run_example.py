@@ -22,14 +22,10 @@ def main():
     if options.archive_dir:
         options.archive_dir = options.archive_dir.resolve()
     os.chdir(ROOT)
-    details = subprocess.check_output(["scoopup", "show"], text=True)
-    options.target = next(
-        line[6:] for line in details.splitlines() if line.startswith("Host: ")
-    )
     with tempfile.TemporaryDirectory() as folder:
         work = Path(folder)
         projects = members()
-        sdk, libraries = prepare_inputs(projects, options, work)
+        sdk, libraries = prepare_inputs(projects, work, options.archive_dir)
         driver = "sco" if os.name == "nt" else "scoop"
         command = example_command(
             driver, projects, work, sdk + libraries, options.example, rest[1:]

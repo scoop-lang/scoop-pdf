@@ -24,12 +24,15 @@ def members():
     return {p: tomllib.loads(Path(p, "Cone.toml").read_text("utf-8")) for p in paths}
 
 
-def prepare_inputs(projects, args, work):
+def prepare_inputs(projects, work, archive_dir=None, target=None):
     details = subprocess.check_output(["scoopup", "show"], text=True).splitlines()
     host = next(line[6:] for line in details if line.startswith("Host: "))
-    if args.target not in (host, WEB):
-        raise ValueError(f"Native test host is {host}, not {args.target}")
-    root = next(line[6:] for line in details if line.startswith("Root: "))
+    # Host identifies the compiler binary. Windows ships a gnullvm-hosted
+    # compiler whose default application SDK is MSVC UCRT.
+    target = target or ("x86_64-pc-windows-msvc-ucrt" if os.name == "nt" else host)
+    root = Path(next(line[6:] for line in details if line.startswith("Root: ")))
+    if not (root / "lib" / target).is_dir():
+        raise ValueError(f"Missing Scoop target SDK: {target}")
     sdk = work / "sysroot"
     shutil.copytree(root, sdk)
     facts = {
@@ -45,25 +48,25 @@ def prepare_inputs(projects, args, work):
         "aarch64-unknown-linux-gnu": {"os": "linux", "arch": "aarch64", "env": "gnu"},
     }
     providers = {"skia": "writer"}
-    if args.target != WEB:
+    if target != WEB:
         providers["openssl"] = "signature"
     for component, name in providers.items():
         version = version_for(projects["src/scoop.pdf." + name], component)
         folder = work / component
         folder.mkdir()
-        headers(
-            component, version, {args.target: facts[args.target]}, folder, sdk / "lib"
-        )
-    pdfium(args.target, work / "pdfium", sdk / "lib", args.archive_dir)
-    return ["--sysroot", str(sdk), "--target", args.target], [
+        headers(component, version, {target: facts[target]}, folder, sdk / "lib")
+    pdfium(target, work / "pdfium", sdk / "lib", archive_dir)
+    return ["--sysroot", str(sdk), "--target", target], [
         "--library-path",
-        str(sdk / "lib" / args.target),
+        str(sdk / "lib" / target),
     ]
 
 
 def test(projects, args, work):
     driver = "sco" if os.name == "nt" else "scoop"
-    sdk_args, library_args = prepare_inputs(projects, args, work)
+    sdk_args, library_args = prepare_inputs(
+        projects, work, args.archive_dir, args.target
+    )
     workspace = Path("Cone.toml")
     original = workspace.read_bytes()
     try:
