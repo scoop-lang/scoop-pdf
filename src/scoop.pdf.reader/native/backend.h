@@ -1,5 +1,16 @@
 #pragma once
 
+// fpdfview.h includes windows.h. Keep Win32 min/max macros out of all
+// reader, editing and navigation translation units before the first include.
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#endif
+
 #include <cstdint>
 #include <mutex>
 #include <pdfium/fpdfview.h>
