@@ -5,6 +5,7 @@
 ## 后端和所有权
 
 - [reader 清单](../src/scoop.pdf.reader/Cone.toml)只链接目标对应的 `scoop_pdfium` 静态库。[backend.cpp](../src/scoop.pdf.reader/native/backend.cpp)在进程级调用锁内初始化 PDFium，阅读、编辑、签名准备共用该锁。原先按路径装载和逐符号解析的入口均已去掉。SkPDF 由写入器持有，不要求 reader 装入第二份 Skia。
+- 联合链接还需核对两个后端内部的强符号。v0.3.0 的 Chromium zlib 与 ICU 有同名实现，MSVC 上同时引入 Skia 和 PDFium 会导致 `Cr_z_deflate` 有多个来源。[支持库的修正](https://github.com/scoop-lang/scoop-ui-support/pull/3)统一隔离内部定义与引用，并把正式 Skia 归档加入发行检查。可合并的弱定义和 COFF COMDAT 按各自格式处理。
 - [原生文档](../src/scoop.pdf.reader/native/reader_state.h)先释放文档，再释放可用性接口，最后释放内存、文件或分段缓存。页与文字句柄的生存期嵌在文档内。Scoop 侧只向外返回独立快照。[打开与关闭](../src/scoop.pdf.reader/src/document.scoop)先检查线程、状态、权限和限额，打开后校验失败时释放已经创建的原生文档。
 - [发布工具](../scripts/prepare_pdfium.py)先验归档摘要，再检查目标、版本、特性和静态库名。解压目录隔离，拒绝绝对路径、上级目录、链接和重复文件。MSVC 库在打包时复制为 registry 的标准归档名，链接仍使用原始 COFF 内容。两个不同构建的同名库不能混用。
 

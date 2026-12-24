@@ -38,7 +38,7 @@
 
 ## 与现有 Scoop 库的交界
 
-最初设计基线为 [scoop-ui 合并版本 20fc32d](https://github.com/scoop-lang/scoop-ui/commit/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc)、[scoop-ui-support v0.1.0](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.1.0) 和 `scoop-text@3db7c0e` 的设计稿。现在使用[排版实现](https://github.com/scoop-lang/scoop-text/tree/main/src)与 [PDFium v0.2.0 制品](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.2.0)。
+最初设计基线为 [scoop-ui 合并版本 20fc32d](https://github.com/scoop-lang/scoop-ui/commit/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc)、[scoop-ui-support v0.1.0](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.1.0) 和 `scoop-text@3db7c0e` 的设计稿。现在使用[排版实现](https://github.com/scoop-lang/scoop-text/tree/main/src)与 [版本锁](../scripts/pdfium.lock.json)指定的静态 PDFium SDK。
 
 | 可以直接使用的能力 | PDF 层补足的部分 |
 | --- | --- |
