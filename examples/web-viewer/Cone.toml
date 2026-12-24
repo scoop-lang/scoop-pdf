@@ -1,0 +1,30 @@
+schema = 1
+
+[cone]
+group = "scoop.examples"
+name = "web-pdf-viewer"
+version = "0.1.0"
+kind = "executable"
+supported-targets = ["wasm32-unknown-wasmgc"]
+
+[[sources]]
+path = "src"
+
+[native]
+c_flags = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+
+[[native.sources]]
+path = "native/transport.c"
+
+[[native.sources]]
+path = "native/fonts.c"
+
+[dependencies]
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.1.2"
+"scoop:scoop.math" = "0.1.5"
+"scoop:scoop.pdf" = "0.1.1"
+"scoop:scoop.pdf.reader" = "0.1.1"
+
+[registry]
+default = "https://registry.scoop-lang.org/"

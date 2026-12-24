@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Scoop PDF 阅读器</title>
+  <link rel="icon" type="image/svg+xml" href="./mark.svg">
+  <link rel="stylesheet" href="./viewer.css">
+  <script type="module" src="./viewer.mjs"></script>
+</head>
+<body>
+  <header>
+    <div class="identity">
+      <button id="sidebar-toggle" class="icon" aria-controls="sidebar" aria-expanded="true" aria-label="切换侧栏" data-icon="sidebar"></button>
+      <span class="divider"></span>
+      <img src="./mark.svg" alt="PDF" width="28" height="32">
+      <button id="doc" popovertarget="file-menu" title="文稿选项">
+        <span id="name" dir="auto">潮汐手记.pdf</span><i data-icon="down"></i>
+      </button>
+    </div>
+    <fieldset id="tools" aria-label="阅读工具" disabled>
+      <button id="prev" class="icon" aria-label="上一页" data-icon="left"></button>
+      <label class="pager">
+        <input id="number" inputmode="numeric" aria-label="页码" value="1" maxlength="5">
+        <span>/</span><span id="count">–</span>
+      </label>
+      <button id="next" class="icon" aria-label="下一页" data-icon="right"></button>
+      <span class="divider"></span>
+      <button id="out" class="icon" aria-label="缩小" data-icon="minus"></button>
+      <button id="zoom" popovertarget="zoom-menu" aria-label="缩放比例">
+        <span id="percent">100%</span><i data-icon="down"></i>
+      </button>
+      <button id="in" class="icon" aria-label="放大" data-icon="plus"></button>
+      <span class="divider"></span>
+      <button id="fit" class="icon" aria-label="适合宽度" data-icon="width"></button>
+      <button id="rotate" class="icon" aria-label="顺时针旋转" data-icon="rotate"></button>
+    </fieldset>
+    <div class="actions">
+      <button id="find" class="icon" aria-label="查找文字" aria-controls="search" aria-expanded="false" data-icon="search" disabled></button>
+      <button id="download" class="icon" aria-label="下载原文稿" data-icon="download" disabled></button>
+      <button id="open" disabled><i data-icon="folder"></i>打开<span>文件</span></button>
+      <input id="file" type="file" accept="application/pdf,.pdf" hidden>
+    </div>
+  </header>
+
+  <main>
+    <aside id="sidebar" aria-label="文稿导航">
+      <div id="tabs">
+        <button id="thumbnails" aria-pressed="true"><i data-icon="grid"></i>缩略图</button>
+        <button id="bookmarks" aria-pressed="false"><i data-icon="list"></i>目录</button>
+      </div>
+      <div id="rail" tabindex="0" aria-label="页面缩略图"><div id="strip"></div></div>
+      <nav id="outline" aria-label="目录" hidden></nav>
+    </aside>
+    <button id="shade" aria-label="收起侧栏" tabindex="-1"></button>
+    <section id="reader" aria-label="PDF 阅读区" tabindex="0">
+      <div id="stack"></div>
+    </section>
+    <section id="search" aria-label="文档内查找" hidden>
+      <i data-icon="search"></i>
+      <input id="query" type="search" placeholder="查找文字" aria-label="查找文字" maxlength="256" autocomplete="off">
+      <output id="matches" aria-live="polite"></output>
+      <button id="before" class="icon" aria-label="上一个匹配项" data-icon="up"></button>
+      <button id="after" class="icon" aria-label="下一个匹配项" data-icon="down"></button>
+      <button id="cancel" class="icon" aria-label="关闭查找" data-icon="x"></button>
+    </section>
+    <div id="loading" role="status"><i class="spinner"></i><span>正在加载阅读器…</span></div>
+    <div id="drop" hidden>松开以打开 PDF</div>
+    <div id="notice" role="status" hidden></div>
+    <button id="copy" hidden><i data-icon="copy"></i>复制文字</button>
+  </main>
+
+  <div id="file-menu" popover>
+    <button id="sample"><i data-icon="sample"></i>打开示例文稿</button>
+    <button id="save"><i data-icon="download"></i>下载原文稿</button>
+    <a href="./licenses/index.html" target="_blank" rel="noopener"><i data-icon="info"></i>关于 Scoop PDF</a>
+    <small>本地文件仅在浏览器内处理</small>
+  </div>
+  <div id="zoom-menu" popover>
+    <button data-scale="page">适合页面</button>
+    <button data-scale="width">适合宽度</button>
+    <button data-scale="0.5">50%</button><button data-scale="0.75">75%</button>
+    <button data-scale="1">100%</button><button data-scale="1.25">125%</button>
+    <button data-scale="1.5">150%</button><button data-scale="2">200%</button>
+  </div>
+  <dialog id="password">
+    <form method="dialog">
+      <strong>文稿已加密</strong>
+      <label for="key">输入密码以打开这份 PDF</label>
+      <input id="key" type="password" autocomplete="off" maxlength="256" autofocus>
+      <div><button value="cancel" type="button" id="dismiss">取消</button><button value="ok">打开</button></div>
+    </form>
+  </dialog>
+  <noscript>请启用 JavaScript 并使用支持 WebAssembly GC 的浏览器。</noscript>
+</body>
+</html>
