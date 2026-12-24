@@ -32,10 +32,23 @@
 | iOS | `aarch64-apple-ios`、`aarch64-apple-ios-sim` | 设备、模拟器各用自己的归档。宿主提供文档选择和沙箱访问 |
 | Linux | `aarch64-unknown-linux-gnu`、`x86_64-unknown-linux-gnu` | 阅读与生成可无窗口运行。桌面示例使用 GTK |
 | Windows | `x86_64-pc-windows-msvc-ucrt`、`x86_64-w64-windows-llvm-mingw-msvcrt`、`x86_64-w64-windows-llvm-mingw-ucrt` | 不同工具链与 CRT 的静态包分别锁定。文件使用宽字符路径 |
-| HarmonyOS | `aarch64-unknown-linux-ohos` | 使用 HarmonyOS SDK 的原生 ABI，由应用适配窗口和权限 |
+| HarmonyOS | `aarch64-unknown-linux-ohos` | 使用 HarmonyOS SDK 的原生 ABI，由应用适配窗口和权限。HTTPS 需提供[含系统证书链校验接口的原生 SDK](../src/scoop.pdf.remote/README.md#harmonyos-构建) |
 | Web | `wasm32-unknown-wasmgc` | 同步读取内存或已准备的区间。宿主对接网络和 CMS 服务。UI 在事件循环逐个执行任务 |
 
 跨目标编译、在目标平台启动和交互验收是三种不同的证据。普通 PR 在 Linux x64、Linux ARM64 和 Windows MSVC 运行原生测试，在两个 Linux 目标启动桌面示例，另用 Ubuntu 上的 Emscripten 和 Node 运行 WebAssembly 测试。使用已装好 Wasm SDK 的 Scoop 工具链、Emscripten 7.0.5 和 Node 26 可通过 `python3.13 .github/scripts/workspace.py test --target wasm32-unknown-wasmgc` 在本机复现。Linux 测试分为 `--suite libraries` 与 `--suite desktop`。后者在临时工作区一次构建全部示例，用 MuPDF 回读生成结果，随后在 Xvfb 上分别启动阅读器与预览应用。窗口的超时从实际启动进程时计算。CI 的无头显示服务器不覆盖设备触控、浏览器调度延迟或系统文件面板。
+
+## 已有项目的图形依赖
+
+单独的阅读器不引入 Skia。多个原生库进入同一应用时，还要核对应用当前目标的 `Cone.lock`。
+
+- 在鸿蒙上同时使用图形和 HTTP，或在 Web 上同时使用图形和 `scoop.compression`，选用 `scoop.graphics` 0.1.9 或更新的兼容版本。旧归档内的字体解码器和独立压缩库会同时提供 Brotli 的全局符号。新归档隔离内部符号，保留 WOFF2 解码能力。
+- 在两种 MinGW CRT 上编译预览应用时，选用 `scoop.graphics.svg` 0.1.5 或更新的兼容版本。这个版本在 Skia 头文件之前引入 MinGW 对 `__forceinline` 的定义。
+
+例如，已锁定旧图形包的鸿蒙项目可以在应用目录单独更新该目标的依赖。
+
+```sh
+scoop pm update --target aarch64-unknown-linux-ohos --package scoop:scoop.graphics
+```
 
 ## 更新静态 SDK
 

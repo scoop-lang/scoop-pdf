@@ -22,6 +22,17 @@ openRemotePdf(url).use { doc ->
 - 默认块大小为 64 KiB，可选 4 KiB 至 1 MiB。总输入默认不超过 128 MiB。元数据、书签、全文检索、缺少线性化信息或引用分散的文件都可能需要读取完整内容。块由各文档缓存至关闭。
 - 打开时传入的取消标记管理整份分段来源，单独的文字、搜索、复制和渲染请求可再传入操作标记。在读块前后检查取消，正在进行的 HTTP 请求受 60 秒总超时和 15 秒读取空闲超时约束。
 
+## HarmonyOS 构建
+
+远程入口通过 `scoop.http.client` 和 `scoop.tls` 使用系统证书校验。已用 Native SDK 26.0.1.120 链接包含 HTTPS、签名、阅读器和生成器的程序。Scoop 0.1.10 的鸿蒙组件中，26.0.0.105 的头文件声明了 `OH_NetStack_CreateAndVerifySortedCertChain` 和 `OH_NetStack_FreeCertChain`，但配套的 `libnet_ssl.so` 缺少这两个导出。若使用该组件，请指定完整的配套 SDK。在应用目录中运行下列命令，`OHOS_NATIVE` 指向 SDK 的 `openharmony/native` 目录。
+
+```sh
+scoop build --target aarch64-unknown-linux-ohos --release \
+  --native-sysroot "$OHOS_NATIVE/sysroot"
+```
+
+单独使用 `scoop.pdf.reader` 打开本地文档不引入 HTTP 或 TLS。远程应用还需在宿主工程声明联网权限。
+
 ## 响应和失败处理
 
 只接收未编码的文件字节。首次请求从零开始，若收到 200 响应则只接受长度在限额内的完整文件。206 响应必须具有准确的范围、已知总长和足量的字节。需要后续请求时，缺少可用的强 ETag 会丢弃当前分段，重新请求完整副本。首个有效响应后固定最终地址。后续每次发送 `If-Match`，检查范围、总长、强 ETag 和实际长度。版本变化、重定向、短读或服务器改为返回完整文件会中断当前读取。重新打开可选择新版本。

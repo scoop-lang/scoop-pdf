@@ -12,6 +12,8 @@ python3 scripts/run_example.py preview -- /path/to/document.pdf
 python3 scripts/run_example.py preview -- --self-test
 ```
 
+Windows 使用 MinGW 时，请确认 `scoop.graphics.svg` 已更新到 0.1.5 或更新的兼容版本。保留旧锁文件的项目可参阅[图形依赖升级方法](09-editing-and-delivery.md#已有项目的图形依赖)。
+
 命令行也接受 HTTP 或 HTTPS 文稿 URL，此时先下载完整副本。需要分段读取时，请从窗口的“文件”菜单选择“在线浏览”。如果已有对应平台的 PDFium 发布档案，可传入 `--archive-dir` 指定存放档案的目录。
 
 `--self-test` 会创建真实窗口，因此需要图形会话。自检从内置 PDF 开始，在阅读器提交并接受一帧后推进操作，依次检查反向跨页选择、查找、选区高亮、手写、撤销和重做、链接与大纲、复选框、插页和旋转。最后将内存修订写入临时文件，再打开检查页数、书签、固有旋转和表单内容，随后删除该临时文件。
