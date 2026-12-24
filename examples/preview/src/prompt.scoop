@@ -1,0 +1,150 @@
+package scoop.examples.preview
+
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.text.*
+import scoop.window.Utf8Selection
+
+/** Delay follow-up work until the old dialog has released keyboard focus and its overlay. */
+internal class Prompt {
+    val visible = state(false)
+    private val error = state("")
+    private val focus = FocusHandle()
+    private var name = ""
+    private var detail = ""
+    private var primary = ""
+    private var alternative = ""
+    private var inputField: TextEditorState? = None
+    private var secret = false
+    private var paragraph = false
+    private var validate: (String) -> String? = { _ -> None }
+    private var accept: (String) -> Unit = { _ -> Unit }
+    private var other: () -> Unit = {}
+    private var after: (() -> Unit)? = None
+
+    fun show(
+        title: String,
+        message: String,
+        confirm: String = "确定",
+        initial: String? = None,
+        password: Boolean = false,
+        multiline: Boolean = false,
+        secondary: String = "",
+        onSecondary: () -> Unit = {},
+        check: (String) -> String? = { _ -> None },
+        onAccept: (String) -> Unit
+    ) {
+        if (visible.value) return
+        name = title
+        detail = message
+        primary = confirm
+        alternative = secondary
+        secret = password
+        paragraph = multiline
+        accept = onAccept
+        other = onSecondary
+        validate = check
+        error.value = ""
+        inputField = when (initial) {
+            case Some(val text) -> {
+                val field = TextEditorState()
+                field.replaceAll(text)
+                field.setSelection(Utf8Selection(0L, text.byteLength))
+                Some(field)
+            }
+
+            case None -> None
+        }
+        visible.value = true
+    }
+
+    private fun submit() {
+        val result = inputField?.text ?: ""
+        val issue = validate(result)
+        when (issue) {
+            case Some(val why) -> error.value = why
+
+            case None -> {
+                val callback = accept
+                after = Some { callback(result) }
+                visible.value = false
+            }
+        }
+    }
+
+    private fun finish() {
+        val action = after
+        after = None
+        accept = { _ -> Unit }
+        other = {}
+        validate = { _ -> None }
+        inputField = None
+        when (action) {
+            case Some(val next) -> next()
+            case None -> Unit
+        }
+    }
+
+    fun view(): View {
+        val owner = this
+        return dialog(
+            visible.binding(),
+            column {
+                alignment = CrossAlignment.Stretch
+                spacing = 10.0
+                if (owner.detail != "") label(owner.detail)
+                when (owner.inputField) {
+                    case Some(val editor) ->
+                        if (owner.paragraph)
+                            textarea(editor) {
+                                focus = FocusOptions(Some(owner.focus))
+                                rows = 5L
+                                invalid = owner.error.value != ""
+                                onEdited = { _ -> owner.error.value = "" }
+                                onSubmit = { _ -> owner.submit() }
+                            }
+                        else
+                            input(editor) {
+                                focus = FocusOptions(Some(owner.focus))
+                                protectedText = owner.secret
+                                if (owner.secret) projection = textMask()
+                                invalid = owner.error.value != ""
+                                onEdited = { _ -> owner.error.value = "" }
+                                onSubmit = { _ -> owner.submit() }
+                            }
+                    case None -> Unit
+                }
+                if (owner.error.value != "") label(owner.error.value)
+            }
+        ) {
+            title(owner.name)
+            width = 410.0
+            focus {
+                when (owner.inputField) {
+                    case Some(_) -> initialFocus = Some(owner.focus)
+                    case None -> Unit
+                }
+            }
+            footer(
+                row {
+                    spacing = 8.0
+                    if (owner.alternative != "")
+                        button(
+                            owner.alternative,
+                            {
+                                owner.after = Some(owner.other)
+                                owner.visible.value = false
+                            }
+                        ) { variant = ButtonVariant.Ghost }
+                    item(empty()) {
+                        grow = 1.0
+                        basis = FlexBasis.Fixed(0.0)
+                    }
+                    button("取消", { owner.visible.value = false }) { variant = ButtonVariant.Ghost }
+                    button(owner.primary, { owner.submit() })
+                }
+            )
+            onClosed = { _ -> owner.finish() }
+        }
+    }
+}

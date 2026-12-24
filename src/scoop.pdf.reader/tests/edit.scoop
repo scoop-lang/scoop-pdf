@@ -1,0 +1,310 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.test.*
+import scoop.compiler.includeBytes
+
+private fun fieldsSample(): Array<Byte> = includeBytes("edit-fields.pdf")
+
+private fun pageSample(): Array<Byte> = includeBytes("data/registry-text-output.pdf")
+
+@Test
+private class PdfEditorTests {
+    @Test
+    fun acroFormRoundTrip() {
+        val original = fieldsSample()
+        val result = editPdf(original)
+            .use { editor ->
+                val fields = editor.fields(0L)
+                assertEquals(8L, fields.size)
+                assertEquals("first", fields[0L].value)
+                assertTrue(fields[4L].readOnly)
+                assertFailsWith<PdfException> { editor.setFieldText(0L, 4L, "bad") }
+                editor.setFieldText(0L, 0L, "Sam")
+                editor.setFieldText(0L, 7L, "First\nSecond")
+                editor.setFieldChecked(0L, 1L, true)
+                editor.setFieldChecked(0L, 5L, true)
+                editor.setFieldChecked(0L, 6L, true)
+                editor.selectOptions(0L, 2L, [0, 2])
+                editor.selectOptions(0L, 3L, [1])
+                editor.save(PdfSaveMode.Incremental)
+            }
+        assertTrue(result.size > original.size)
+        for (i in 0L..<original.size) {
+            assertEquals(original[i], result[i])
+        }
+        editPdf(result)
+            .use { editor ->
+                val fields = editor.fields(0L)
+                assertEquals("Sam", fields[0L].value)
+                assertTrue(fields[1L].checked)
+                assertEquals("Yes", fields[1L].exportValue)
+                assertTrue(fields[2L].multiSelect)
+                assertEquals(2L, fields[2L].selected.size)
+                assertEquals(0, fields[2L].selected[0L])
+                assertEquals(2, fields[2L].selected[1L])
+                assertEquals("Two", fields[3L].options[1L])
+                assertEquals("2", fields[3L].value)
+                assertEquals("fixed", fields[4L].value)
+                assertTrue(!fields[5L].checked)
+                assertTrue(fields[6L].checked)
+                assertTrue(fields[7L].multiline)
+                assertEquals("First\r\nSecond", fields[7L].value)
+            }
+        openPdf(result)
+            .use { doc ->
+                val turns = [PdfTurn.R0, PdfTurn.R90, PdfTurn.R180, PdfTurn.R270]
+                val x = [16, 156, 214, 74]
+                val y = [74, 16, 156, 214]
+                for (i in 0L..<4L) {
+                    val region = PdfPixelRect(x[i] - 4, y[i] - 4, 8, 8)
+                    val tile = doc.render(0L, PdfRenderRequest(1.0, turns[i], Some(region), true))
+                    val center = tile.rowBytes * 4L + 16L
+                    assertEquals(255.toByte(), tile.pixels[center])
+                    assertEquals(0.toByte(), tile.pixels[center + 2L])
+                }
+            }
+    }
+
+    @Test
+    fun organizationAndExtraction() {
+        val editor = newPdfEditor()
+        val parts = editor
+            .use { e ->
+                e.insertBlankPage(0L, PdfPageSize(100.0, 120.0))
+                e.importPages(pageSample(), [1L, 0L], 0L)
+                assertEquals(3L, e.pageCount)
+                assertFailsWith<IllegalArgumentException> { e.movePages([1L, 1L], 0L) }
+                e.reorderPages([1L, 0L, 2L])
+                e.removePage(2L)
+                e.rotatePage(0L, PdfTurn.R90)
+                e.split(1L)
+            }
+        assertTrue(editor.isClosed)
+        assertFailsWith<IllegalStateException> { editor.save() }
+        openPdf(parts.before)
+            .use { doc ->
+                assertEquals(PdfPageSize(180.0, 300.0), doc.pageInfo(0L).size)
+                assertEquals("First office 是", doc.textPage(0L).text)
+            }
+        val assembled = editPdf(parts.after)
+            .use { e ->
+                e.copyPages([0L], 1L)
+                e.merge(parts.before)
+                e.movePages([2L], 1L)
+                e.save()
+            }
+        openPdf(assembled)
+            .use { doc ->
+                assertEquals(3L, doc.pageCount)
+                assertEquals("First office 是", doc.textPage(1L).text)
+                assertEquals(doc.textPage(0L).text, doc.textPage(2L).text)
+            }
+    }
+
+    @Test
+    fun policiesAndLimits() {
+        val restricted = PdfEditOptions(
+            permissions = PdfEditPermissions(
+                organize = false, extract = false, fill = false
+            )
+        )
+        editPdf(fieldsSample(), restricted)
+            .use { e ->
+                assertFailsWith<PdfException> { e.setFieldText(0L, 0L, "bad") }
+                assertFailsWith<PdfException> { e.extractPages([0L]) }
+                assertFailsWith<PdfException> { e.removePage(0L) }
+            }
+        editPdf(fieldsSample(), PdfEditOptions(maxOutputBytes = 32L))
+            .use { e -> assertFailsWith<PdfException> { e.save() } }
+    }
+}
+
+@Test
+private class PdfObjectTests {
+    @Test
+    fun objectEditsPreserveOtherObjects() {
+        val first = newPdfEditor()
+            .use { e ->
+                e.insertBlankPage(0L, PdfPageSize(250.0, 200.0))
+                e.addText(0L, PdfPoint(10.0, 30.0), "Original", 14.0)
+                e
+                    .addPath(
+                        0L,
+                        [
+                            PdfPathCommand.Move(PdfPoint(10.0, 50.0)),
+                            PdfPathCommand.Line(PdfPoint(30.0, 70.0)),
+                            PdfPathCommand
+                                .Cubic(
+                                    PdfPoint(30.0, 80.0),
+                                    PdfPoint(60.0, 50.0),
+                                    PdfPoint(90.0, 50.0)
+                                ),
+                            PdfPathCommand.Close
+                        ],
+                        PdfPathStyle(fill = Some(PdfInkColor(100, 0, 0)))
+                    )
+                val image = PdfEditImage(1, 1, [0.toByte(), 255.toByte(), 0.toByte(), 255.toByte()])
+                e.addImage(0L, PdfBox(100.0, 90.0, 120.0, 110.0), image)
+                e.save()
+            }
+        val changed = editPdf(first)
+            .use { e ->
+                val original = e.objects(0L)
+                assertEquals(3L, original.size)
+                assertEquals(Some("Original"), original[0L].text)
+                assertEquals(PdfObjectKind.Path, original[1L].kind)
+                assertTrue(original[1L].path.size >= 4L)
+                assertEquals(1, original[2L].imageWidth)
+                assertTrue(e.imageData(0L, 2L).size > 0L)
+                assertFailsWith<PdfException> { e.replaceText(0L, 0L, "bad中") }
+                assertEquals(Some("Original"), e.objects(0L)[0L].text)
+                e.replaceText(0L, 0L, "Updated")
+                e.transformObject(0L, 0L, PdfObjectMatrix(e = 20.0))
+                e.setObjectColor(0L, 0L, PdfInkColor(0, 0, 255))
+                e.replaceImage(0L, 2L, PdfEditImage(2, 1, Array<Byte>(8L) { _ -> 255.toByte() }))
+                e
+                    .replacePath(
+                        0L,
+                        1L,
+                        [
+                            PdfPathCommand.Move(PdfPoint(10.0, 90.0)),
+                            PdfPathCommand.Line(PdfPoint(50.0, 90.0))
+                        ]
+                    )
+                e.save(PdfSaveMode.Incremental)
+            }
+        val removed = editPdf(changed)
+            .use { e ->
+                val objects = e.objects(0L)
+                assertEquals(3L, objects.size)
+                assertEquals(Some("Updated"), objects[0L].text)
+                assertEquals(30.0, objects[0L].matrix!!.e)
+                assertEquals(255, objects[0L].fill!!.blue)
+                assertEquals(2L, objects[1L].path.size)
+                assertEquals(2, objects[2L].imageWidth)
+                e.removeObject(0L, 0L)
+                e.save()
+            }
+        openPdf(removed).use { doc -> assertEquals("", doc.textPage(0L).text) }
+        editPdf(removed).use { e -> assertEquals(2L, e.objects(0L).size) }
+    }
+}
+
+@Test
+private class PdfAnnotationTests {
+    @Test
+    fun editableMarkupAndInk() {
+        val quad = PdfQuad(
+            PdfPoint(30.0, 95.0), PdfPoint(70.0, 105.0),
+            PdfPoint(70.0, 85.0), PdfPoint(30.0, 75.0)
+        )
+        val bytes = newPdfEditor()
+            .use { e ->
+                e.insertBlankPage(0L, PdfPageSize(200.0, 200.0))
+                e.addNote(0L, PdfBox(100.0, 20.0, 120.0, 40.0), "笔记")
+                e.addHighlight(0L, [quad])
+                e
+                    .addInk(
+                        0L,
+                        [
+                            [PdfPoint(10.0, 150.0), PdfPoint(50.0, 150.0)],
+                            [PdfPoint(10.0, 170.0), PdfPoint(50.0, 170.0)]
+                        ],
+                        4.0
+                    )
+                e.addCircle(0L, PdfBox(120.0, 120.0, 180.0, 150.0))
+                e.addFreeText(0L, PdfBox(80.0, 60.0, 160.0, 100.0), "Comment")
+                e.save()
+            }
+        val modified = editPdf(bytes)
+            .use { e ->
+                val items = e.annotations(0L)
+                assertEquals(5L, items.size)
+                assertEquals("笔记", items[0L].text)
+                assertEquals(quad, items[1L].quads[0L])
+                assertEquals(2L, items[2L].strokes.size)
+                assertEquals(4.0, items[2L].width)
+                assertEquals(PdfAnnotationKind.FreeText, items[4L].kind)
+                e.setAnnotationText(0L, 0L, "中文 \u{1f3a8}")
+                e.setAnnotationAuthor(0L, 0L, "Author")
+                e.setAnnotationColor(0L, 1L, PdfInkColor(0, 255, 0, 128))
+                e.setAnnotationBox(0L, 2L, PdfBox(28.0, 148.0, 72.0, 172.0))
+                e.removeAnnotation(0L, 3L)
+                e.save(PdfSaveMode.Incremental)
+            }
+        editPdf(modified)
+            .use { e ->
+                val items = e.annotations(0L)
+                assertEquals(4L, items.size)
+                assertEquals("中文 \u{1f3a8}", items[0L].text)
+                assertEquals("Author", items[0L].author)
+                assertEquals(255, items[1L].color!!.green)
+                assertEquals(PdfPoint(30.0, 170.0), items[2L].strokes[1L][0L])
+                assertEquals(PdfAnnotationKind.FreeText, items[3L].kind)
+            }
+        openPdf(modified)
+            .use { doc ->
+                val image = doc.render(0L, PdfRenderRequest(1.0, annotations = true))
+                val center = 110L * image.rowBytes + 50L * 4L
+                assertTrue((image.pixels[center].toInt() and 255) < 200)
+                assertEquals(255.toByte(), image.pixels[center + 1L])
+                val corner = 98L * image.rowBytes + 33L * 4L
+                assertEquals(255.toByte(), image.pixels[corner])
+                val ink = 50L * image.rowBytes + 50L * 4L
+                assertTrue((image.pixels[ink].toInt() and 255) < 100)
+            }
+    }
+}
+
+@Test
+private class PdfImportTests {
+    @Test
+    fun independentControlsAndPageReferences() {
+        val navigation = includeBytes("data/navigation.pdf")
+        val imported = newPdfEditor()
+            .use { e ->
+                e.importPages(fieldsSample(), [0L, 0L], 0L)
+                e.merge(navigation)
+                e.setFieldText(0L, 0L, "First")
+                e.setFieldText(1L, 0L, "Second")
+                e.setFieldChecked(1L, 5L, true)
+                e.reorderPages([3L, 1L, 0L, 2L])
+                e.save()
+            }
+        openPdf(imported)
+            .use { doc ->
+                assertEquals(3L, doc.bookmarks()[0L].target.pageIndex!!)
+                assertEquals(0L, doc.bookmarks()[1L].target.pageIndex!!)
+                assertEquals(0L, doc.links(3L)[0L].target.pageIndex!!)
+                assertEquals("https://example.com/", doc.links(3L)[1L].target.uri!!)
+            }
+        val clipped = editPdf(imported)
+            .use { e ->
+                val a = e.fields(1L)
+                val b = e.fields(2L)
+                assertTrue(a[0L].name != b[0L].name)
+                assertEquals("Second", a[0L].value)
+                assertEquals("First", b[0L].value)
+                assertTrue(a[5L].checked)
+                assertTrue(!b[5L].checked)
+                e.removePage(0L)
+                e.removePage(1L)
+                e.save(PdfSaveMode.Incremental)
+            }
+        editPdf(clipped).use { e -> assertEquals("Second", e.fields(0L)[0L].value) }
+        openPdf(clipped)
+            .use { doc ->
+                assertEquals(1L, doc.bookmarks()[0L].target.pageIndex!!)
+                assertTrue(doc.bookmarks()[1L].target.pageIndex == None)
+                assertTrue(doc.links(1L)[0L].target.pageIndex == None)
+            }
+        val isolated = editPdf(imported).use { e -> e.extractPages([3L]) }
+        openPdf(isolated)
+            .use { doc ->
+                assertEquals(1L, doc.bookmarks().size)
+                assertEquals(0L, doc.bookmarks()[0L].target.pageIndex!!)
+                assertTrue(doc.links(0L)[0L].target.pageIndex == None)
+            }
+    }
+}

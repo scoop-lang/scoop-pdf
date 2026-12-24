@@ -57,7 +57,7 @@ jobs:
         env:
           TAG: ${{ inputs.tag }}
         run: |
-          python3 tools/scripts/registry/release.py plan project compiler "$TAG"
+          python3 project/.github/scripts/registry.py tools plan project compiler "$TAG"
           echo "id=${TAG//\//-}" >> "$GITHUB_OUTPUT"
       - uses: ./tools/.github/actions/install-scoop
         with:
@@ -66,30 +66,17 @@ jobs:
         with:
           python-version: '3.13'
       - if: steps.select.outputs.native == 'true'
-        uses: actions/checkout@v7
-        with:
-          repository: scoop-lang/scoop-ui
-          ref: 20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc
-          path: ui
-          sparse-checkout: |
-            .github/scripts
-            vendor/skia
-          persist-credentials: false
-      - if: steps.select.outputs.native == 'true'
-        name: Use the Skia headers published with the selected graphics dependency
+        name: Verify static SDKs and select the matching provider headers
         env:
           CONE_PLAN: ${{ steps.select.outputs.plan }}
-        run: |
-          python ui/.github/scripts/graphics_headers.py
-          mkdir -p project/vendor
-          cp -R ui/vendor/skia project/vendor/skia
+        run: python project/.github/scripts/native.py
       - name: Build the source archive, target archives and registry index
         env:
           CONE_PLAN: ${{ steps.select.outputs.plan }}
         run: |
           python3 -m venv "$RUNNER_TEMP/registry-package"
           "$RUNNER_TEMP/registry-package/bin/pip" install 'tomli-w>=1.2,<2'
-          "$RUNNER_TEMP/registry-package/bin/python" tools/scripts/registry/release.py package project native candidate
+          "$RUNNER_TEMP/registry-package/bin/python" project/.github/scripts/registry.py tools package project native candidate
       - name: Verify the search entry and version metadata
         run: |
           jq -e '

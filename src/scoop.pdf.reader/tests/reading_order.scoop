@@ -1,0 +1,205 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.test.*
+
+private fun readingSample(content: String): Array<Byte> {
+    val objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        f"<< /Length ${content.byteLength} >>\nstream\n${content}\nendstream"
+    ]
+    var file = "%PDF-1.7\n"
+    var xref = "xref\n0 6\n0000000000 65535 f \n"
+    for (i in 0L..<objects.size) {
+        var start = f"${file.byteLength}"
+        while (start.byteLength < 10L)
+            start = "0" + start
+        xref = xref + start + " 00000 n \n"
+        file = file + f"${i + 1L} 0 obj\n${objects[i]}\nendobj\n"
+    }
+    return (
+        file + xref + f"trailer\n<< /Size 6 /Root 1 0 R >>\nstartxref\n${file.byteLength}\n%%EOF\n"
+    )
+        .toByteArray()
+}
+
+private fun columnSample(): Array<Byte> = readingSample(
+    "BT /F1 16 Tf 20 260 Td (A) Tj 150 0 Td (B) Tj -150 -40 Td (C) Tj 150 0 Td (D) Tj ET"
+)
+
+private fun readingPosition(q: PdfQuad, extent: Double): PdfPoint = PdfPoint(
+    q.p0.x + extent * (q.p1.x - q.p0.x) + 0.5 * (q.p3.x - q.p0.x),
+    q.p0.y + extent * (q.p1.y - q.p0.y) + 0.5 * (q.p3.y - q.p0.y)
+)
+
+@Test
+private class ReadingOrderTests {
+    @Test
+    fun columnNavigationAndSources() {
+        val bytes = columnSample()
+        val raw = openPdf(bytes).use { doc -> doc.textPage(0L) }
+        assertEquals(PdfReadingOrder.Native, raw.readingOrder)
+        val options = PdfOpenOptions(readingOrder = PdfReadingOrder.ColumnsLeftToRight)
+        openPdf(bytes, options)
+            .use { doc ->
+                val page = doc.textPage(0L)
+                assertEquals(options.readingOrder, page.readingOrder)
+                assertEquals("A\nC\nB\nD", page.text)
+                assertEquals(4L, page.lines.size)
+                assertEquals(raw.characters.size, page.nativeCharacterCount)
+                val match = doc.search("C")[0L]
+                assertEquals(2L, match.start)
+                assertEquals("C", doc.copy(match.range))
+                val source = page.sourceRecords(match.range)[0L]
+                assertEquals(match.range, page.rangeForCharacter(source.nativeIndex))
+                assertEquals(raw.characters[source.nativeIndex].quad, source.quad)
+                assertEquals(
+                    match.start,
+                    page.hitTest(readingPosition(match.quads[0L], 0.2))!!.byteOffset
+                )
+                val whole = PdfRange(page.position(0L), page.position(page.index.utf8Length))
+                assertEquals(page.text, doc.copy(whole))
+                assertFailsWith<IllegalArgumentException> {
+                    page.move(raw.position(0L), PdfMovement.PageEnd)
+                }
+            }
+        openPdf(bytes, PdfOpenOptions(readingOrder = PdfReadingOrder.ColumnsRightToLeft))
+            .use { doc -> assertEquals("B\nD\nA\nC", doc.textPage(0L).text) }
+    }
+
+    @Test
+    fun verticalHitAndCaret() {
+        val bytes = columnSample()
+        val options = PdfOpenOptions(readingOrder = PdfReadingOrder.VerticalRightToLeft)
+        openPdf(bytes, options)
+            .use { doc ->
+                val page = doc.textPage(0L)
+                assertEquals("BD\nAC", page.text)
+                assertEquals(2L, page.lines.size)
+                val quad = page.fragments[0L].quad
+                val top = page.hitTest(readingPosition(quad, 0.1))!!
+                val bottom = page.hitTest(readingPosition(quad, 0.9))!!
+                assertEquals(0L, top.byteOffset)
+                assertEquals(1L, bottom.byteOffset)
+                val caret = page.caret(top)!!
+                assertEquals(caret.start.y, caret.end.y)
+                assertEquals("B", doc.copy(PdfRange(top, bottom)))
+                assertEquals(bottom.byteOffset, page.move(top, PdfMovement.Down)!!.byteOffset)
+                assertEquals(top.byteOffset, page.move(bottom, PdfMovement.Up)!!.byteOffset)
+                val left = page.move(top, PdfMovement.Left)!!
+                assertEquals(3L, left.byteOffset)
+                assertEquals(top.byteOffset, page.move(left, PdfMovement.Right)!!.byteOffset)
+                assertTrue(page.move(top, PdfMovement.Right) == None)
+            }
+        openPdf(bytes, PdfOpenOptions(readingOrder = PdfReadingOrder.VerticalLeftToRight))
+            .use { doc -> assertEquals("AC\nBD", doc.textPage(0L).text) }
+    }
+
+    @Test
+    fun hiddenTextDoesNotBecomeAHittableGap() {
+        val bytes = readingSample(
+            "BT /F1 16 Tf 20 260 Td (Shown) Tj ET " +
+                "BT /F1 16 Tf 3 Tr 20 200 Td (Secret) Tj ET " +
+                "BT /F1 16 Tf 7 Tr 20 140 Td (Clip) Tj ET"
+        )
+        val original = openPdf(bytes).use { doc -> doc.textPage(0L) }
+        val hidden = original.search("Secret")[0L]
+        val source = original.sourceRecords(hidden.range)[0L]
+        assertTrue(source.hidden)
+        val point = readingPosition(hidden.quads[0L], 0.25)
+        val policy = PdfOpenOptions(textVisibility = PdfTextVisibility.PaintedOnly)
+        openPdf(bytes, policy)
+            .use { doc ->
+                val page = doc.textPage(0L)
+                assertEquals("Shown", page.text)
+                assertTrue(page.hitTest(point) == None)
+                assertEquals(0L, doc.search("Secret").size)
+                assertEquals(0L, doc.search("Clip").size)
+                assertEquals(original.characters.size, page.nativeCharacterCount)
+                assertTrue(page.omittedCharacters.size >= 10L)
+                assertTrue(page.projectedRange(source.nativeIndex) == None)
+                assertFailsWith<IllegalArgumentException> {
+                    page.rangeForCharacter(source.nativeIndex)
+                }
+            }
+    }
+
+    @Test
+    fun inconclusiveGeometryStaysInNativeOrder() {
+        val bytes = readingSample("BT /F1 16 Tf 20 260 Td (one line) Tj ET")
+        val options = PdfOpenOptions(readingOrder = PdfReadingOrder.ColumnsLeftToRight)
+        openPdf(bytes, options)
+            .use { doc ->
+                val page = doc.textPage(0L)
+                assertEquals(PdfReadingOrder.ColumnsLeftToRight, page.requestedReadingOrder)
+                assertEquals(PdfReadingOrder.Native, page.readingOrder)
+                assertEquals("one line", page.text)
+            }
+    }
+}
+
+private fun readingInfo(): PdfPageInfo = PdfPageInfo(
+    PdfDocumentId(), 0L, None, None, PdfBox(0.0, 0.0, 200.0, 200.0), PdfTurn.R0,
+    PdfPageSize(200.0, 200.0)
+)
+
+private fun readingRecord(code: Int, x: Int, y: Int, flags: Int): NativeCharacter = NativeCharacter(
+    PdfBox(x.toDouble(), y.toDouble(), x.toDouble() + 8.0, y.toDouble() + 12.0),
+    NativeMatrix(1.0f, 0.0f, 0.0f, 1.0f, x.toFloat(), y.toFloat()), code, flags
+)
+
+private fun columnsWithCombiningMark(limit: Long): PdfTextPage {
+    val codes = [65, 0x301, 66, 67, 68]
+    val x = [10, 10, 150, 10, 150]
+    val y = [140, 140, 140, 100, 100]
+    return projectText(
+        readingInfo(), codes.size, limit, readingOrder = PdfReadingOrder.ColumnsLeftToRight
+    ) { i -> readingRecord(codes[i], x[i], y[i], 28) }
+}
+
+@Test
+private class ReadingSourceTests {
+    @Test
+    fun graphemesAndSyntheticBoundaries() {
+        val page = columnsWithCombiningMark(9L)
+        assertEquals("A\u0301\nC\nB\nD", page.text)
+        assertEquals(page.rangeForCharacter(0L), page.rangeForCharacter(1L))
+        assertEquals(2L, page.sourceRecords(page.rangeForCharacter(1L)).size)
+        val gap = PdfRange(page.position(3L), page.position(4L))
+        assertEquals("\n", page.slice(gap))
+        assertEquals(0L, page.sourceRecords(gap).size)
+        assertEquals(0L, page.quads(gap).size)
+        assertEquals(
+            PdfError.LimitExceeded,
+            assertFailsWith<PdfException> { columnsWithCombiningMark(8L) }.kind
+        )
+    }
+
+    @Test
+    fun generatedBreaksAndFilteredMappingErrors() {
+        val codes = [65, 13, 10, 0, 13, 10, 66]
+        val flags = [28, 1, 1, 94, 1, 1, 28]
+        val page = projectText(
+            readingInfo(), codes.size, 30L, textVisibility = PdfTextVisibility.PaintedOnly
+        ) { i -> readingRecord(codes[i], 20, 180 - i.toInt() * 20, flags[i]) }
+        assertEquals("A\nB", page.text)
+        assertEquals(PdfTextStatus.Available, page.status)
+        assertTrue(page.projectedRange(3L) == None)
+        assertEquals("B", page.slice(page.rangeForCharacter(6L)))
+        val newline = PdfRange(page.position(1L), page.position(2L))
+        val sources = page.sourceRecords(newline)
+        assertEquals(2L, sources.size)
+        for (source in sources) {
+            assertEquals(newline, page.rangeForCharacter(source.nativeIndex))
+        }
+        val empty = projectText(
+            readingInfo(), 1L, 30L, textVisibility = PdfTextVisibility.PaintedOnly
+        ) { _ -> readingRecord(65, 20, 20, 92) }
+        assertEquals(PdfTextStatus.Empty, empty.status)
+        assertEquals(1L, empty.omittedCharacters.size)
+        assertTrue(empty.omittedCharacters[0L].hidden)
+    }
+}

@@ -1,0 +1,216 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.pdf.PdfException
+import scoop.pdf.reader.*
+import scoop.pdf.ui.*
+import scoop.platform.fs.Path
+import scoop.text.toLongOrNone
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.component.frame as box
+import scoop.ui.component.row as line
+import scoop.ui.style.currentThemeSource
+import scoop.ui.style.read
+import scoop.ui.text.TextEditorState
+import scoop.window.*
+
+internal struct Reading(
+    val page: Long = 0L,
+    val count: Long = 0L,
+    val zoom: Double = 1.0,
+    val turn: PdfTurn = PdfTurn.R0,
+    val mode: PdfViewMode = PdfViewMode.Continuous,
+    val selected: Boolean = false,
+    val canSearch: Boolean = false,
+    val matches: String = "",
+    val found: Boolean = false
+) {
+    val ready: Boolean get() = count > 0L
+    val percent: String get() = (zoom * 100.0 + 0.5).toLong().toString() + "%"
+    val number: String get() = if (ready) (page + 1L).toString() + " / " + count.toString() else "–"
+}
+
+internal class Preview(internal val launch: Launch, scope: ComponentScope) : Component(scope) {
+    val jobs = scope.resource { Jobs(scope) }
+    val prompt = Prompt()
+    val picker = FieldPicker()
+    val files = scope.fileDialogController()
+    val current = state<Revision?>(None)
+    var history: History? = None
+    var path: Path? = None
+    val name = state("PDF 预览")
+    val dirty = state(false)
+    val busy = state("")
+    val message = state("")
+    val reading = state(Reading())
+    val sidebar = state(true)
+    val outline = state(false)
+    val editing = state(false)
+    val tool = state(Tool.Select)
+    val incremental = state(false)
+    val thumbs = VirtualListHandle()
+    val menuOpen = state(false)
+    val commands = Commands(this)
+    var pendingMenu: (() -> Unit)? = None
+    val search = TextEditorState()
+    val searchFocus = FocusHandle()
+    var panel: Pages? = None
+    val viewer: PdfView? get() = panel?.view
+    private val nativeFrame = state(WindowFrame.System(WindowContentMode.Standard))
+
+    val locked: Boolean
+        get() = busy.value != "" || files.isPending || prompt.visible.value || picker.visible.value
+    val available: Boolean get() = !locked && reading.value.ready
+    val editable: Boolean get() = available && current.value?.online == Some(false)
+
+    public override fun onMount() {
+        launch.owner = Some(this)
+        nativeFrame.value = configureWindow(scope.nativeWindow)
+        commands.mount()
+        when (launch.input) {
+            case Some(val arg) ->
+                if (isRemote(arg)) openURL(arg, false) else openFile(Path.fromString(arg))
+            case None -> openGuide()
+        }
+    }
+    public override fun onUnmount() {
+        launch.owner = None
+    }
+
+    fun requestClose() {
+        if (locked) return
+        beforeReplacement { scope.nativeWindow.requestDestroy() }
+    }
+
+    fun report(title: String, error: Throwable) {
+        if (launch.selfTest) throw error
+        val reason = if (error is PdfException)
+            when (error.kind) {
+                case InvalidDocument -> "文稿内容无效或损坏"
+                case PasswordRequiredOrInvalid -> "请检查文稿密码"
+                case Unsupported -> "此文稿不支持该操作"
+                case PermissionDenied -> "文稿权限不允许此操作"
+                case PageFailure -> "无法读取页面"
+                case TextFailure -> "无法读取页面文字"
+                case LimitExceeded -> "文稿超过读取限制"
+                case InputFailure -> "请检查文件、网络或凭证"
+                case OutputFailure -> "无法生成修改后的 PDF"
+                case BackendFailure -> "PDF 引擎无法完成操作"
+            }
+        else if (error is Exception) error.message ?: "请检查文稿" else "操作失败"
+        message.value = title + " · " + reason
+    }
+
+    /** Foreground commands are serialized from submission through UI commit. */
+    fun <T> perform(
+        title: String,
+        work: (SideReader) -> T,
+        success: (T) -> Unit,
+        failure: (Throwable) -> Unit = { error -> report(title + "失败", error) }
+    ) {
+        if (busy.value != "") return
+        busy.value = title
+        jobs
+            .enqueue(
+                work,
+                { result ->
+                    busy.value = ""
+                    success(result)
+                },
+                { error ->
+                    busy.value = ""
+                    failure(error)
+                }
+            )
+    }
+
+    fun display(revision: Revision, page: Long = 0L, preserve: Boolean = false) {
+        current.value = Some(revision)
+        dirty.value = history?.dirty ?: false
+        if (!preserve) {
+            search.replaceAll("")
+            outline.value = false
+            editing.value = false
+            tool.value = Tool.Select
+            incremental.value = false
+        }
+        if (revision.preserveRevisions) incremental.value = true
+        reading.value = Reading()
+        panel?.load(revision, page, preserve)
+    }
+
+    fun jump(index: Long) {
+        if (!available || index < 0L || index >= reading.value.count) return
+        panel?.go(index)
+    }
+
+    fun askPage(title: String, mode: String, submit: (Long) -> Unit) {
+        if (!available) return
+        val r = reading.value
+        prompt
+            .show(
+                title, "输入 1 到 " + r.count.toString() + " 之间的页码。", mode, Some(
+                    (r.page + 1L).toString()
+                ),
+                check = { text ->
+                    val n = text.toLongOrNone() ?: 0L
+                    if (n < 1L || n > r.count) Some("页码超出范围") else None
+                }
+            ) { text -> submit(text.toLongOrNone()!! - 1L) }
+    }
+
+    public override fun render(): View {
+        currentThemeSource().read(scope)
+        val owner = this
+        val pane = element(
+            owner,
+            { props, mount -> Pages(props.value, mount) },
+            key = ViewKey.Text("pages")
+        )
+        val body = column {
+            alignment = CrossAlignment.Stretch
+            item(divider())
+            if (owner.editing.value) {
+                item(owner.markupBar())
+                item(divider())
+            }
+            item(
+                line {
+                    key = ViewKey.Text("workspace")
+                    alignment = CrossAlignment.Stretch
+                    if (owner.sidebar.value) {
+                        item(owner.sidePane()) { shrink = 0.0 }
+                        item(
+                            box(empty()) {
+                                key = ViewKey.Text("rail-rule")
+                                width = Some(1.0)
+                                style { background(Some(Paint(rule))) }
+                            }
+                        ) { shrink = 0.0 }
+                    }
+                    item(pane) {
+                        grow = 1.0
+                        basis = FlexBasis.Fixed(0.0)
+                    }
+                }
+            ) {
+                grow = 1.0
+                basis = FlexBasis.Fixed(0.0)
+            }
+            item(divider())
+            item(owner.statusBar())
+            item(owner.prompt.view())
+            item(owner.picker.view())
+        }
+        val window = windowChrome(body) {
+            frame = owner.nativeFrame.value
+            titleBar = Some(owner.toolbar())
+            titleBarHeight = 52.0
+        }
+        return nativeWindowMenuBar(
+            frame(window) { style { background(Some(Paint(chrome))) } },
+            commands.menuBar()
+        )
+    }
+}

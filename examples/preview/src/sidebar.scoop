@@ -1,0 +1,244 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.graphics.text.TextAlignment
+import scoop.math.*
+import scoop.pdf.reader.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.component.frame as box
+import scoop.ui.component.row as line
+import scoop.ui.style.Insets
+
+internal fun Preview.sidePane(): View {
+    val owner = this
+    val revision = current.value
+    val pages = when (revision) {
+        case Some(val doc) -> {
+            if (outline.value) {
+                if (doc.outline.size == 0L)
+                    box(caption(if (doc.online) "下载文稿后可读大纲" else "此文稿没有大纲")) {
+                        padding = Some(Insets.all(12.0))
+                    }
+                else
+                    virtualList(
+                        Outline(this, doc.outline, reading.value.page),
+                        ItemExtent.Fixed(36.0)
+                    ) {
+                        key = ViewKey.Text("outline")
+                        semantics = ComponentSemantics(name = Some("文稿大纲"))
+                    }
+            } else
+                virtualList(Thumbnails(this, doc, reading.value), ItemExtent.Fixed(188.0)) {
+                    key = ViewKey.Text("thumbnails")
+                    handle = Some(owner.thumbs)
+                    overscan = 96.0
+                    semantics = ComponentSemantics(name = Some("页面缩略图"))
+                }
+        }
+
+        case None -> empty()
+    }
+    return frame(
+        column {
+            alignment = CrossAlignment.Stretch
+            item(
+                box(
+                    line {
+                        alignment = CrossAlignment.Center
+                        spacing = 3.0
+                        item(
+                            textControl(
+                                "缩略图",
+                                { owner.outline.value = false },
+                                !owner.outline.value
+                            )
+                        ) { grow = 1.0 }
+                        item(
+                            textControl("大纲", { owner.outline.value = true }, owner.outline.value)
+                        ) { grow = 1.0 }
+                    }
+                ) { padding = Some(Insets(6.0, 11.0, 6.0, 10.0)) }
+            )
+            item(pages) {
+                grow = 1.0
+                basis = FlexBasis.Fixed(0.0)
+            }
+        }
+    ) {
+        key = ViewKey.Text("sidebar")
+        width = Some(196.0)
+        padding = Some(Insets(9.0, 0.0, 9.0, 0.0))
+        style { background(Some(Paint(rail))) }
+    }
+}
+
+private abstract class SideItems : ItemSource {
+    public override fun keyAt(index: Long): ViewKey = ViewKey.Number(index)
+    public override fun indexOfKey(key: ViewKey): Long? = when (key) {
+        case Number(val i) -> if (i >= 0L && i < count) Some(i) else None
+        else -> None
+    }
+}
+
+private class Outline(
+    private val owner: Preview,
+    private val entries: Array<PdfBookmark>,
+    private val page: Long
+) : SideItems() {
+    public override val count: Long get() = entries.size
+    public override fun build(index: Long): View {
+        val bookmark = entries[index]
+        val selected = bookmark.target.pageIndex == Some(page)
+        val label = if (bookmark.title == "") "未命名书签" else bookmark.title
+        val indent = min(4.0, bookmark.depth.toDouble()) * 11.0
+        return button(
+            box(caption(label, 13.0, if (selected) accent else ink)) {
+                width = Some(152.0)
+                padding = Some(Insets(indent, 0.0, 0.0, 0.0))
+            },
+            { owner.follow(bookmark.target) }
+        ) {
+            style = controlStyle(selected)
+            variant = ButtonVariant.Ghost
+            semantics = ComponentSemantics(name = Some(label))
+        }
+    }
+}
+
+private class Thumbnails(
+    private val owner: Preview,
+    private val revision: Revision,
+    private val reading: Reading
+) : SideItems() {
+    public override val count: Long get() = revision.count
+    public override fun build(index: Long): View {
+        val active = reading.page == index
+        val image = element(
+            Thumb(owner, revision, index, reading.turn, active),
+            { props, mount -> Thumbnail(props, mount) }
+        )
+        val page = (index + 1L).toString()
+        return button(
+            column {
+                alignment = CrossAlignment.Center
+                spacing = 3.0
+                item(image)
+                item(caption(page, 12.0, if (active) accent else muted, 500, TextAlignment.Center))
+            },
+            { owner.jump(index) }
+        ) {
+            variant = ButtonVariant.Ghost
+            semantics = ComponentSemantics(name = Some("第 " + page + " 页"))
+            style = controlStyle(active)
+                .copy {
+                    surface {
+                        suggestedSize = Some(Size(166.0, 184.0))
+                        padding = Some(Insets.all(4.0))
+                    }
+                }
+        }
+    }
+}
+
+private class Thumb(
+    val owner: Preview,
+    val source: Revision,
+    val page: Long,
+    val turn: PdfTurn,
+    val active: Boolean
+)
+
+/** Row ownership bounds the decoded images and cancels jobs for speculative rows. */
+private class Thumbnail(private val props: Props<Thumb>, scope: ComponentScope) :
+    Element<Unit>(scope) {
+    private var active = props.value
+    private var request = PdfCancellation()
+    private var image: Image? = None
+
+    private fun load(item: Thumb) {
+        request.cancel()
+        request = PdfCancellation()
+        val ticket = request
+        image?.close()
+        image = None
+        active = item
+        item
+            .owner
+            .jobs
+            .enqueue(
+                { reader -> reader.thumbnail(item.source, item.page, item.turn, ticket) },
+                { raster ->
+                    image = Some(
+                        Image
+                            .fromPixels(
+                                raster.width, raster.height, raster.pixels,
+                                PixelFormat.Bgra8, PixelAlpha.Opaque, Some(raster.rowBytes)
+                            )
+                    )
+                    scope.requestFrame()
+                },
+                { error -> item.owner.report("缩略图", error) },
+                Some(ticket)
+            )
+    }
+    public override fun onMount() {
+        load(props.value)
+    }
+    public override fun onUnmount() {
+        request.cancel()
+        image?.close()
+        image = None
+    }
+    public override fun update(): UiInvalidation {
+        val next = props.value
+        if (next.source !== active.source || next.page != active.page || next.turn != active.turn)
+            load(next)
+        return UiInvalidation.Layout
+    }
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(LayoutMetrics(constraints.constrain(Size(154.0, 154.0))), Unit)
+
+    public override fun scene(context: SceneContext, measured: Unit) {
+        val bitmap = image
+        val width = bitmap?.width?.toDouble() ?: 110.0
+        val height = bitmap?.height?.toDouble() ?: 145.0
+        val w = context.size.width
+        val h = context.size.height
+        if (w <= 10.0 || h <= 10.0) return
+        val scale = min((w - 10.0) / width, (h - 10.0) / height)
+        val rect = Rect(
+            (w - width * scale) * 0.5,
+            (h - height * scale) * 0.5,
+            width * scale,
+            height * scale
+        )
+        val active = props.value.active
+        val edge = if (active) 2.5 else 0.7
+        val color = if (active) accent else rule
+        context
+            .draw { paint ->
+                val canvas = paint.canvas
+                canvas
+                    .drawRect(
+                        Rect(rect.x - 1.0, rect.y + 1.5, rect.width + 2.0, rect.height + 1.0),
+                        Paint(Color.Black.withAlpha(0.12))
+                    )
+                canvas
+                    .drawRoundRect(
+                        Rect(
+                            rect.x - edge,
+                            rect.y - edge,
+                            rect.width + edge * 2.0,
+                            rect.height + edge * 2.0
+                        ),
+                        2.0, 2.0, Paint(color)
+                    )
+                when (bitmap) {
+                    case Some(val rendered) -> canvas.drawImage(rendered, rect)
+                    case None -> canvas.drawRect(rect, Paint(Color.White))
+                }
+            }
+    }
+}

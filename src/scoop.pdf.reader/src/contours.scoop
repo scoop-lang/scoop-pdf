@@ -3,6 +3,10 @@ package scoop.pdf.reader
 import scoop.math.min
 import scoop.math.max
 
+private enum SearchAxes {
+    Both, X, Y
+}
+
 // An immutable bounding hierarchy follows source order. It stores a pair of bounds
 // for every split, not an entry for each pixel or query. Leaves contain at most 24
 // contours. A nearest query descends the closer child first, breaking ties by source.
@@ -16,29 +20,29 @@ private class Span(
     val a: Span? = None,
     val b: Span? = None
 ) {
-    fun distance(p: PdfPoint, useY: Boolean): Double {
-        val dx = max(0.0, max(left - p.x, p.x - right))
-        val dy = if (useY) max(0.0, max(top - p.y, p.y - bottom)) else 0.0
+    fun distance(p: PdfPoint, axes: SearchAxes): Double {
+        val dx = if (axes == SearchAxes.Y) 0.0 else max(0.0, max(left - p.x, p.x - right))
+        val dy = if (axes != SearchAxes.X) max(0.0, max(top - p.y, p.y - bottom)) else 0.0
         return dx * dx + dy * dy
     }
 
-    // Every point query uses the same lower bound. Up/down searches compare
-    // only x because the target line is fixed independently of screen distance.
+    // Moving to a parallel line minimizes distance along its inline axis.
+    // Use the same metric for subtree pruning and individual stops.
     fun visit(
         point: PdfPoint,
-        useY: Boolean,
+        axes: SearchAxes,
         admit: (Span, Double) -> Boolean,
         test: (Long) -> Unit
     ) {
-        if (first == end || !admit(this, distance(point, useY))) return
+        if (first == end || !admit(this, distance(point, axes))) return
         when (a) {
             case Some(val leftChild) -> {
                 val rightChild = b!!
-                val nearLeft = leftChild.distance(point, useY) <= rightChild.distance(point, useY)
+                val nearLeft = leftChild.distance(point, axes) <= rightChild.distance(point, axes)
                 val near = if (nearLeft) leftChild else rightChild
                 val far = if (nearLeft) rightChild else leftChild
-                near.visit(point, useY, admit, test)
-                far.visit(point, useY, admit, test)
+                near.visit(point, axes, admit, test)
+                far.visit(point, axes, admit, test)
             }
 
             case None -> {
@@ -96,7 +100,7 @@ private class Hit(val parts: Array<PdfTextFragment>, val point: PdfPoint, val st
         root
             .visit(
                 point,
-                true,
+                SearchAxes.Both,
                 { span, lower ->
                     val tied = lower ==
                         best &&
@@ -163,8 +167,15 @@ private class Stop(
     private val offset: Long,
     private val movement: PdfMovement,
     private val line: Long,
-    private val horizontal: Boolean
+    private val inlineMove: Boolean
 ) {
+    private val axes = if (inlineMove)
+        SearchAxes.Both
+    else if (movement == PdfMovement.Up || movement == PdfMovement.Down)
+        SearchAxes.X
+    else
+        SearchAxes.Y
+
     private var best = Double.MAX_VALUE
     private var index = -1L
     private var atStart = false
@@ -173,8 +184,12 @@ private class Stop(
         if (lower > best || (lower == best && index >= 0L && span.first >= index)) return false
         if (parts[span.first].lineIndex > line || parts[span.end - 1L].lineIndex < line)
             return false
-        if (movement == PdfMovement.Left && span.left >= origin.x) return false
-        if (movement == PdfMovement.Right && span.right <= origin.x) return false
+        if (inlineMove) {
+            if (movement == PdfMovement.Left && span.left >= origin.x) return false
+            if (movement == PdfMovement.Right && span.right <= origin.x) return false
+            if (movement == PdfMovement.Up && span.top >= origin.y) return false
+            if (movement == PdfMovement.Down && span.bottom <= origin.y) return false
+        }
         return true
     }
 
@@ -182,12 +197,16 @@ private class Stop(
         val part = parts[i]
         if (part.lineIndex != line) return
         val candidate = if (start) part.start else part.end
-        if (horizontal && candidate == offset) return
+        if (inlineMove && candidate == offset) return
         val edge = part.edge(start)
-        val dx = edge.x() - origin.x
-        if (movement == PdfMovement.Left && dx >= 0.0) return
-        if (movement == PdfMovement.Right && dx <= 0.0) return
-        val dy = if (horizontal) edge.y() - origin.y else 0.0
+        val dx = if (axes == SearchAxes.Y) 0.0 else edge.x() - origin.x
+        val dy = if (axes == SearchAxes.X) 0.0 else edge.y() - origin.y
+        if (inlineMove) {
+            if (movement == PdfMovement.Left && dx >= 0.0) return
+            if (movement == PdfMovement.Right && dx <= 0.0) return
+            if (movement == PdfMovement.Up && dy >= 0.0) return
+            if (movement == PdfMovement.Down && dy <= 0.0) return
+        }
         val d = dx * dx + dy * dy
         if (d < best || (d == best && i < index)) {
             best = d
@@ -198,7 +217,7 @@ private class Stop(
 
     fun find(page: PdfTextPage, root: Span): PdfPosition? {
         root
-            .visit(origin, horizontal, { s, d -> admit(s, d) }) { i ->
+            .visit(origin, axes, { s, d -> admit(s, d) }) { i ->
                 test(i, true)
                 test(i, false)
             }
@@ -231,7 +250,7 @@ internal class Contours(private val parts: Array<PdfTextFragment>) {
         movement: PdfMovement,
         line: Long,
         origin: PdfPoint,
-        horizontal: Boolean
-    ): PdfPosition? = Stop(parts, origin, position.byteOffset, movement, line, horizontal)
+        inlineMove: Boolean
+    ): PdfPosition? = Stop(parts, origin, position.byteOffset, movement, line, inlineMove)
         .find(page, root)
 }

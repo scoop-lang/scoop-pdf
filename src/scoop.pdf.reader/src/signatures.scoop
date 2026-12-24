@@ -1,0 +1,168 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+@CLayout
+internal struct SignatureGap(val begin: Long, val end: Long, val revision: Long) {
+    fun payload(bytes: Array<Byte>): Array<Byte> = Array<Byte>(revision - end + begin) { i ->
+        if (i < begin) bytes[i] else bytes[end + i - begin]
+    }
+}
+
+@Extern(name = "scoop_pdf_signatures")
+private fun signatures(
+    data: Ptr<Byte>,
+    size: Long,
+    reason: Ptr<UInt8>,
+    count: Long,
+    capacity: Int
+): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_signature_drop")
+private fun dropSignatures(data: Ptr<Unit>)
+
+@Extern(name = "scoop_pdf_signature_count")
+private fun signatureCount(data: Ptr<Unit>): Long
+
+@Extern(name = "scoop_pdf_signature_gap")
+private fun signatureGap(data: Ptr<Unit>, index: Long): SignatureGap
+
+@Extern(name = "scoop_pdf_signature_bytes")
+private fun signatureBytes(
+    data: Ptr<Unit>,
+    index: Long,
+    field: Int,
+    out: Ptr<Byte>,
+    count: Long
+): Long
+
+private fun signatureData(
+    ctx: Ptr<Unit>,
+    index: Long,
+    field: Int
+): MutableArray<Byte> {
+    @Unsafe {
+        val probe = MutableArray<Byte>(1L) { _ -> 0.toByte() }
+        val length = probe
+            .withDataPointer { p, _ ->
+                @Unsafe {
+                    return@withDataPointer signatureBytes(ctx, index, field, p, 0L)
+                }
+            }
+        val data = MutableArray<Byte>(length) { _ -> 0.toByte() }
+        if (length > 0L)
+            data
+                .withDataPointer { p, n ->
+                    @Unsafe {
+                        signatureBytes(ctx, index, field, p, n)
+                    }
+                }
+        return data
+    }
+}
+
+private fun <T> withSignatures(
+    bytes: Array<Byte>,
+    reason: String,
+    capacity: Int,
+    block: (Ptr<Unit>) -> T
+): T {
+    checkLimits(bytes.size <= 268435456L, "PDF signature input exceeds limit")
+    @Unsafe {
+        val ctx = reason
+            .withUtf8Bytes { text, length ->
+                checkLimits(length <= 16384L, "PDF signing reason exceeds limit")
+                @Unsafe {
+                    return@withUtf8Bytes bytes
+                        .withDataPointer { p, size ->
+                            @Unsafe {
+                                return@withDataPointer signatures(p, size, text, length, capacity)
+                            }
+                        }
+                }
+            } ?:
+            throw PdfException(
+                if (capacity > 0) PdfError.Unsupported else PdfError.InvalidDocument,
+                if (capacity > 0)
+                    "cannot append PDF signature field"
+                else
+                    "read PDF signature fields"
+            )
+        try {
+            return block(ctx)
+        } finally {
+            dropSignatures(ctx)
+        }
+    }
+}
+
+/** Bytes to sign are fixed before calling a CMS provider. Completing the request
+ * only changes the hex string excluded from the two signed byte ranges. */
+public class PdfSignatureRequest internal constructor(
+    private val staged: Array<Byte>,
+    private val gap: SignatureGap
+) {
+    public fun payload(): Array<Byte> = gap.payload(staged)
+    public fun finish(cms: Array<Byte>): Array<Byte> {
+        if (cms.size == 0L) invalid("empty PDF signature")
+        checkLimits(cms.size <= (gap.end - gap.begin - 2L) / 2L, "CMS exceeds reserved PDF space")
+        return Array<Byte>(staged.size) { i ->
+            val digit = i - gap.begin - 1L
+            if (digit < 0L || digit >= cms.size * 2L)
+                staged[i]
+            else {
+                val value = cms[digit / 2L].toInt() and 255
+                val n = if (digit % 2L == 0L) value / 16 else value % 16
+                (if (n < 10) 48 + n else 55 + n).toByte()
+            }
+        }
+    }
+}
+
+/** Append a detached approval signature without rewriting any input byte. */
+public fun preparePdfSignature(
+    bytes: Array<Byte>,
+    reason: String = "",
+    capacity: Int = 32768
+): PdfSignatureRequest {
+    if (capacity < 1024 || capacity > 1048576) invalid("invalid CMS capacity")
+    return withSignatures(bytes, reason, capacity) { ctx ->
+        @Unsafe {
+            return@withSignatures PdfSignatureRequest(
+                signatureData(ctx, 0L, 0).toArray(), signatureGap(ctx, 0L)
+            )
+        }
+    }
+}
+
+/** A snapshot of one signed field. No identity or trust is implied by these values.
+ * Unsupported formats and malformed ranges have no payload. */
+public class PdfSignatureField internal constructor(
+    private val source: Array<Byte>,
+    private val gap: SignatureGap,
+    public val contents: Array<Byte>,
+    public val reason: String
+) {
+    public val coversDocument: Boolean get() = gap.revision > 0L && gap.revision == source.size
+    public val revisionBytes: Long get() = gap.revision
+    public fun payload(): Array<Byte>? = if (gap.revision == 0L) None else Some(gap.payload(source))
+}
+
+public fun pdfSignatureFields(bytes: Array<Byte>): Array<PdfSignatureField> = withSignatures(
+    bytes,
+    "",
+    0
+) { ctx ->
+    @Unsafe {
+        val count = signatureCount(ctx)
+        return@withSignatures Array<PdfSignatureField>(count) { i ->
+            @Unsafe {
+                val text = signatureData(ctx, i, 2)
+                return@Array PdfSignatureField(
+                    bytes, signatureGap(ctx, i), signatureData(ctx, i, 1).toArray(),
+                    if (text.size == 0L) "" else decodeField(text)
+                )
+            }
+        }
+    }
+}

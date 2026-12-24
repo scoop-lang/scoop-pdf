@@ -1,0 +1,9 @@
+package scoop.examples.preview
+
+import scoop.window.*
+import scoop.window.platform.macos.*
+
+fun configureWindow(window: Window): WindowFrame {
+    window.setMacOSTitlebar(TitlebarOptions(transparent = true, titleHidden = true))
+    return WindowFrame.System(WindowContentMode.Extended)
+}

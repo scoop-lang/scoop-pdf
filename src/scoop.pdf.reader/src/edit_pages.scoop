@@ -1,0 +1,177 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+@Extern(name = "scoop_pdf_edit_blank")
+private fun editBlank(doc: Ptr<Unit>, at: Int, width: Double, height: Double): Long
+
+@Extern(name = "scoop_pdf_edit_remove_page")
+private fun editRemovePage(doc: Ptr<Unit>, index: Int): Long
+
+@Extern(name = "scoop_pdf_edit_rotate")
+private fun editRotate(doc: Ptr<Unit>, index: Int, turn: Int): Long
+
+@Extern(name = "scoop_pdf_edit_move")
+private fun editMove(doc: Ptr<Unit>, pages: Ptr<Long>, count: Long, at: Int): Long
+
+@Extern(name = "scoop_pdf_edit_import")
+private fun editImport(
+    doc: Ptr<Unit>,
+    source: Ptr<Unit>,
+    pages: Ptr<Long>,
+    count: Long,
+    at: Int
+): Long
+
+@Extern(name = "scoop_pdf_edit_extract")
+private fun editExtract(doc: Ptr<Unit>, pages: Ptr<Long>, count: Long): Long
+
+private fun PdfEditor.insertion(at: Long, count: Long): Int {
+    val existing = pageCount
+    allowed(permissions.organize, "organize PDF pages")
+    if (at < 0L || at > existing || count < 1L) invalid("invalid PDF page insertion")
+    checkLimits(
+        count <= limits.maxPages - existing && count <= 2147483647L - existing,
+        "too many PDF pages"
+    )
+    return at.toInt()
+}
+
+public fun PdfEditor.insertBlankPage(index: Long, size: PdfPageSize) {
+    val at = insertion(index, 1L)
+    size.validate()
+    if (!size.width.toFloat().isFinite() ||
+        !size.height.toFloat().isFinite() ||
+        size.width.toFloat() <=
+        0.0f ||
+        size.height.toFloat() <=
+        0.0f
+    )
+        invalid("unrepresentable PDF page size")
+    @Unsafe {
+        editResult(editBlank(handle(), at, size.width, size.height), "insert PDF page", Some(index))
+    }
+}
+
+public fun PdfEditor.removePage(index: Long) {
+    val at = pageIndex(index)
+    allowed(permissions.organize, "delete PDF page")
+    @Unsafe {
+        editResult(editRemovePage(handle(), at), "delete PDF page", Some(index))
+    }
+}
+
+/** Adds a clockwise quarter turn to the page's existing intrinsic rotation. */
+public fun PdfEditor.rotatePage(index: Long, turn: PdfTurn) {
+    val at = pageIndex(index)
+    allowed(permissions.organize, "rotate PDF page")
+    val amount = when (turn) {
+        case R0 -> 0
+        case R90 -> 1
+        case R180 -> 2
+        case R270 -> 3
+    }
+    @Unsafe {
+        editResult(editRotate(handle(), at, amount), "rotate PDF page", Some(index))
+    }
+}
+
+/** Insert distinct pages in the supplied order. Destination is measured after removal. */
+public fun PdfEditor.movePages(indices: Array<Long>, destination: Long) {
+    val count = pageCount
+    allowed(permissions.organize, "move PDF pages")
+    if (indices.size == 0L || destination < 0L || destination > count - indices.size)
+        invalid("invalid PDF page move")
+    @Unsafe {
+        val result = indices
+            .withDataPointer { data, size ->
+                @Unsafe {
+                    return@withDataPointer editMove(handle(), data, size, destination.toInt())
+                }
+            }
+        editResult(result, "move PDF pages")
+    }
+}
+
+public fun PdfEditor.reorderPages(indices: Array<Long>) {
+    if (indices.size != pageCount) invalid("expected a full PDF page permutation")
+    movePages(indices, 0L)
+}
+
+/** Imports pages, reachable form fields, local links and outlines. Signatures stay with the source. */
+public fun PdfEditor.importPages(source: PdfEditor, indices: Array<Long>, at: Long) {
+    val destination = insertion(at, indices.size)
+    allowed(source.permissions.extract, "copy source PDF pages")
+    if (source === this) invalid("use copyPages for pages in the same document")
+    @Unsafe {
+        val result = indices
+            .withDataPointer { data, size ->
+                @Unsafe {
+                    return@withDataPointer editImport(
+                        handle(),
+                        source.handle(),
+                        data,
+                        size,
+                        destination
+                    )
+                }
+            }
+        editResult(result, "import PDF pages")
+    }
+}
+
+public fun PdfEditor.importPages(
+    bytes: Array<Byte>,
+    indices: Array<Long>,
+    at: Long,
+    options: PdfEditOptions = PdfEditOptions()
+) {
+    editPdf(bytes, options).use { source -> importPages(source, indices, at) }
+}
+
+public fun PdfEditor.merge(
+    bytes: Array<Byte>,
+    at: Long = pageCount,
+    options: PdfEditOptions = PdfEditOptions()
+) {
+    editPdf(bytes, options)
+        .use { source ->
+            val count = source.pageCount
+            insertion(at, count)
+            importPages(source, Array<Long>(count) { i -> i }, at)
+        }
+}
+
+/** Returns a standalone PDF without altering the editor. Repeated indices are permitted. */
+public fun PdfEditor.extractPages(indices: Array<Long>): Array<Byte> {
+    allowed(permissions.extract, "extract PDF pages")
+    if (indices.size == 0L) invalid("select at least one PDF page")
+    checkLimits(indices.size <= limits.maxPages, "too many extracted PDF pages")
+    @Unsafe {
+        val size = indices
+            .withDataPointer { data, count ->
+                @Unsafe {
+                    return@withDataPointer editExtract(handle(), data, count)
+                }
+            }
+        return output(editResult(size, "extract PDF pages"))
+    }
+}
+
+public fun PdfEditor.copyPages(indices: Array<Long>, at: Long) {
+    insertion(at, indices.size)
+    val copy = extractPages(indices)
+    importPages(copy, Array<Long>(indices.size) { i -> i }, at, PdfEditOptions(limits = limits))
+}
+
+public struct PdfSplit(val before: Array<Byte>, val after: Array<Byte>)
+
+/** Split at an interior page boundary. Neither part mutates the editor. */
+public fun PdfEditor.split(at: Long): PdfSplit {
+    val count = pageCount
+    if (at <= 0L || at >= count) invalid("invalid PDF split position")
+    return PdfSplit(
+        extractPages(Array<Long>(at) { i -> i }),
+        extractPages(Array<Long>(count - at) { i -> at + i })
+    )
+}

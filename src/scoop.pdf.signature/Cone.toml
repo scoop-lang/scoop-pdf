@@ -1,0 +1,67 @@
+schema = 1
+
+[cone]
+group = "scoop"
+name = "scoop.pdf.signature"
+version = "0.1.0"
+kind = "library"
+description = "PDF 增量签名、CMS 完整性验证与证书信任判定"
+categories = ["graphics", "text"]
+keywords = ["PDF", "文档", "图形", "文字"]
+authors = [{ name = "Chen Xu", email = "windoze@0d0a.com" }]
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/scoop-lang/scoop-pdf"
+homepage = "https://scoop-lang.org/"
+documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.pdf.signature/README.md"
+readme = "README.md"
+supported-targets = [
+    "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
+    "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-ohos",
+    "wasm32-unknown-wasmgc",
+    "x86_64-apple-darwin",
+    "x86_64-pc-windows-msvc-ucrt",
+    "x86_64-unknown-linux-gnu",
+    "x86_64-w64-windows-llvm-mingw-msvcrt",
+    "x86_64-w64-windows-llvm-mingw-ucrt",
+]
+
+[[sources]]
+path = "src"
+
+[[sources]]
+path = "platform/native"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[test.sources]]
+path = "tests"
+
+[[test.sources]]
+path = "native-tests"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[dependencies]
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.pdf" = "0.1.1"
+"scoop:scoop.pdf.reader" = "0.1.1"
+"scoop:scoop.crypto" = { version = "0.1.4", when = { os = ["darwin", "ios", "linux", "hmos", "windows"] } }
+
+[test-dependencies]
+"scoop:scoop.platform" = { version = "0.1.0", when = { os = ["darwin", "ios", "linux", "hmos", "windows"] } }
+"scoop:scoop.test" = "0.1.0"
+
+
+[native]
+cxx = true
+cxx_flags = ["-Wmost", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+
+[[native.include]]
+sysroot = "openssl/include"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[native.sources]]
+path = "native/cms.cpp"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }

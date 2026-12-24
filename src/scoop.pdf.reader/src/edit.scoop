@@ -1,0 +1,273 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.platform.concurrent.currentThreadId
+import scoop.charset.*
+
+public enum PdfSaveMode {
+    Full, Incremental
+}
+
+/** Additional host restrictions. File permissions and certification restrictions still apply. */
+public struct PdfEditPermissions(
+    val organize: Boolean = true,
+    val modify: Boolean = true,
+    val annotate: Boolean = true,
+    val fill: Boolean = true,
+    val extract: Boolean = true
+)
+
+public struct PdfEditOptions(
+    val password: String? = None,
+    val limits: PdfReadLimits = PdfReadLimits(),
+    val permissions: PdfEditPermissions = PdfEditPermissions(),
+    val maxOutputBytes: Long = 268435456L,
+    val maxItemsPerPage: Long = 1000000L
+)
+
+@CLayout
+internal struct EditSpan(val offset: Long, val count: Long)
+
+@Extern(name = "scoop_pdf_edit_open")
+private fun editOpen(
+    bytes: Ptr<Byte>,
+    size: Long,
+    pass: Ptr<UInt8>,
+    length: Long,
+    items: Long,
+    maxChars: Long,
+    maxText: Long,
+    maxOutput: Long
+): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_edit_error")
+private fun editError(): Long
+
+@Extern(name = "scoop_pdf_edit_close")
+private fun editClose(doc: Ptr<Unit>)
+
+@Extern(name = "scoop_pdf_edit_count")
+private fun editPageCount(doc: Ptr<Unit>): Long
+
+@Extern(name = "scoop_pdf_edit_permissions")
+private fun editPermissions(doc: Ptr<Unit>): Long
+
+@Extern(name = "scoop_pdf_edit_save")
+private fun editSave(doc: Ptr<Unit>, incremental: Boolean): Long
+
+@Extern(name = "scoop_pdf_edit_copy")
+private fun editCopy(doc: Ptr<Unit>, bytes: Ptr<Byte>, size: Long): Boolean
+
+@Extern(name = "scoop_pdf_edit_string")
+private fun editString(
+    doc: Ptr<Unit>,
+    start: Long,
+    count: Long,
+    bytes: Ptr<Byte>,
+    size: Long
+): Boolean
+
+internal fun editResult(result: Long, operation: String, page: Long? = None): Long {
+    if (result >= 0L) return result
+    val kind = when (result) {
+        case - 2L -> invalid(operation)
+        case - 3L -> PdfError.PermissionDenied
+        case - 4L -> PdfError.LimitExceeded
+        case - 5L -> PdfError.Unsupported
+        case - 6L -> PdfError.InvalidDocument
+        case - 7L -> PdfError.PasswordRequiredOrInvalid
+        case - 8L -> PdfError.OutputFailure
+        case - 9L -> throw IllegalStateException(Some("discard the failed PDF edit session"))
+        else -> PdfError.BackendFailure
+    }
+    throw PdfException(kind, operation, page, Some(result))
+}
+
+internal fun allowed(permission: Boolean, operation: String) {
+    if (!permission) throw PdfException(PdfError.PermissionDenied, operation)
+}
+
+internal fun editIndex(index: Long): Int {
+    if (index < 0L || index > 2147483647L) invalid("invalid PDF item index")
+    return index.toInt()
+}
+
+private fun startEditor(bytes: Array<Byte>, options: PdfEditOptions): PdfEditor {
+    val limits = options.limits
+    if (limits.maxInputBytes <=
+        0L ||
+        limits.maxPages <=
+        0L ||
+        limits.maxBitmapBytes <=
+        0L ||
+        limits.maxPixels <=
+        0L ||
+        limits.maxCharsPerPage <=
+        0L ||
+        limits.maxTextBytesPerPage <=
+        0L ||
+        options.maxItemsPerPage <=
+        0L ||
+        options.maxOutputBytes <=
+        0L
+    )
+        invalid("PDF edit limits must be positive")
+    checkLimits(bytes.size <= limits.maxInputBytes, "PDF input exceeds limit")
+    val password = options.password ?: ""
+    for (ch in password) {
+        if (ch.code == 0) invalid("PDF password contains NUL")
+    }
+    @Unsafe {
+        val handle = password
+            .withUtf8Bytes { pass, length ->
+                @Unsafe {
+                    return@withUtf8Bytes bytes
+                        .withDataPointer { data, size ->
+                            @Unsafe {
+                                return@withDataPointer editOpen(
+                                    data, size, pass, length,
+                                    options.maxItemsPerPage, limits.maxCharsPerPage, limits
+                                        .maxTextBytesPerPage,
+                                    options.maxOutputBytes
+                                )
+                            }
+                        }
+                }
+            }
+        if (handle == None) {
+            editResult(editError(), "open PDF for editing")
+            throw PdfException(PdfError.BackendFailure, "open PDF for editing")
+        }
+        val doc = handle!!
+        try {
+            val pages = editResult(editPageCount(doc), "count PDF pages")
+            checkLimits(pages <= limits.maxPages, "too many PDF pages")
+            val flags = editResult(editPermissions(doc), "inspect PDF editing permissions")
+            val policy = options.permissions
+            val permissions = PdfEditPermissions(
+                policy.organize && (flags and 1032L) != 0L,
+                policy.modify && (flags and 8L) != 0L,
+                policy.annotate && (flags and 32L) != 0L,
+                policy.fill && (flags and 288L) != 0L,
+                policy.extract && (flags and 16L) != 0L
+            )
+            return PdfEditor(doc, permissions, limits, options.maxItemsPerPage)
+        } catch (error: Throwable) {
+            editClose(doc)
+            throw error
+        }
+    }
+}
+
+/** Opens a private copy. The source array may be released immediately. */
+public fun editPdf(bytes: Array<Byte>, options: PdfEditOptions = PdfEditOptions()): PdfEditor {
+    if (bytes.size == 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF")
+    return startEditor(bytes, options)
+}
+
+/** Empty editor for assembling pages. Insert at least one page before saving. */
+public fun newPdfEditor(options: PdfEditOptions = PdfEditOptions()): PdfEditor {
+    if (options.password != None) invalid("a password can only open an existing PDF")
+    return startEditor(Array<Byte>(0L) { _ -> 0.toByte() }, options)
+}
+
+/** Single-owner editing session. Closing never implicitly saves changes. */
+public class PdfEditor internal constructor(
+    private val pointer: Ptr<Unit>,
+    public val permissions: PdfEditPermissions,
+    public val limits: PdfReadLimits,
+    public val maxItemsPerPage: Long
+) : Closeable {
+    private val owner = currentThreadId()
+    private var closed = false
+    public val isClosed: Boolean
+        get() {
+            checkOwner()
+            return closed
+        }
+    public val pageCount: Long
+        get() {
+            @Unsafe {
+                return editResult(editPageCount(handle()), "count PDF pages")
+            }
+        }
+    private fun checkOwner() {
+        if (currentThreadId() != owner)
+            throw IllegalStateException(Some("PDF editing requires its owner thread"))
+    }
+    internal fun handle(): Ptr<Unit> {
+        checkOwner()
+        if (closed) throw IllegalStateException(Some("PDF editor is closed"))
+        return pointer
+    }
+    internal fun pageIndex(page: Long): Int {
+        if (page < 0L || page >= pageCount) invalid("PDF page index out of bounds")
+        return editIndex(page)
+    }
+    public override fun close() {
+        checkOwner()
+        if (closed) return
+        closed = true
+        @Unsafe {
+            editClose(pointer)
+        }
+    }
+
+    /** Incremental output must preserve the original input as an exact byte prefix. */
+    public fun save(mode: PdfSaveMode = PdfSaveMode.Full): Array<Byte> {
+        @Unsafe {
+            val size = editResult(editSave(handle(), mode == PdfSaveMode.Incremental), "save PDF")
+            return output(size)
+        }
+    }
+
+    internal fun output(size: Long): Array<Byte> {
+        val result = MutableArray<Byte>(size) { _ -> 0.toByte() }
+        @Unsafe {
+            val copied = result
+                .withDataPointer { data, n ->
+                    @Unsafe {
+                        return@withDataPointer editCopy(handle(), data, n)
+                    }
+                }
+            if (!copied) throw PdfException(PdfError.OutputFailure, "copy saved PDF")
+        }
+        return result.toArray()
+    }
+
+    internal fun text(span: EditSpan): String {
+        if (span.count == 0L) return ""
+        val bytes = MutableArray<Byte>(span.count * 2L) { _ -> 0.toByte() }
+        @Unsafe {
+            val copied = bytes
+                .withDataPointer { data, n ->
+                    @Unsafe {
+                        return@withDataPointer editString(
+                            handle(),
+                            span.offset,
+                            span.count,
+                            data,
+                            n
+                        )
+                    }
+                }
+            if (!copied) throw PdfException(PdfError.BackendFailure, "read PDF edit string")
+        }
+        return Charset
+            .Utf16LE
+            .decodeLossy(bytes, CharsetDecodeOptions(bom = CharsetBomPolicy.Preserve))
+    }
+
+    internal fun wide(value: String): Array<Byte> {
+        var bytes = 2L
+        for (ch in value) {
+            if (ch.code == 0) invalid("PDF text contains NUL")
+            bytes += if (ch.code > 65535) 4L else 2L
+        }
+        checkLimits(
+            bytes <= limits.maxTextBytesPerPage && bytes <= 2147483647L,
+            "PDF text too long"
+        )
+        return Charset.Utf16LE.encode(value + "\u{0000}")
+    }
+}

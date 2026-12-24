@@ -1,0 +1,164 @@
+package scoop.pdf.signature
+
+import scoop.pdf.*
+
+@Extern(name = "scoop_pdf_identity")
+private fun identity(
+    certificate: Ptr<Byte>,
+    certSize: Long,
+    key: Ptr<Byte>,
+    keySize: Long,
+    password: Ptr<UInt8>,
+    length: Long
+): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_identity_drop")
+private fun dropIdentity(handle: Ptr<Unit>)
+
+@Extern(name = "scoop_pdf_cms_sign")
+private fun sign(handle: Ptr<Unit>, bytes: Ptr<Byte>, size: Long): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_cms_verify")
+private fun verify(
+    bytes: Ptr<Byte>,
+    size: Long,
+    cms: Ptr<Byte>,
+    count: Long,
+    trust: Ptr<Byte>,
+    length: Long
+): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_cms_trusted")
+private fun trusted(result: Ptr<Unit>): Boolean
+
+@Extern(name = "scoop_pdf_cms_copy")
+private fun copyResult(result: Ptr<Unit>, data: Ptr<Byte>, size: Long): Long
+
+@Extern(name = "scoop_pdf_cms_drop")
+private fun dropResult(result: Ptr<Unit>)
+
+private fun resultBytes(result: Ptr<Unit>): Array<Byte> {
+    @Unsafe {
+        val probe = MutableArray<Byte>(1L) { _ -> 0.toByte() }
+        val length = probe
+            .withDataPointer { p, _ ->
+                @Unsafe {
+                    return@withDataPointer copyResult(result, p, 0L)
+                }
+            }
+        val data = MutableArray<Byte>(length) { _ -> 0.toByte() }
+        if (length > 0L)
+            data
+                .withDataPointer { p, n ->
+                    @Unsafe {
+                        copyResult(result, p, n)
+                    }
+                }
+        return data.toArray()
+    }
+}
+
+private fun loadIdentity(certs: Array<Byte>, key: Array<Byte>, pass: String): Ptr<Unit> {
+    @Unsafe {
+        return pass
+            .withUtf8Bytes { password, length ->
+                @Unsafe {
+                    return@withUtf8Bytes certs
+                        .withDataPointer { cert, n ->
+                            @Unsafe {
+                                return@withDataPointer key
+                                    .withDataPointer { p, k ->
+                                        @Unsafe {
+                                            return@withDataPointer identity(
+                                                cert,
+                                                n,
+                                                p,
+                                                k,
+                                                password,
+                                                length
+                                            )
+                                        }
+                                    }
+                            }
+                        }
+                }
+            } ?:
+            throw PdfException(PdfError.InputFailure, "load PDF signing identity")
+    }
+}
+
+/** Certificate PEM starts with the leaf and may include intermediate certificates.
+ * The key is loaded only for this call. No interactive password prompt is used. */
+public fun signPdf(
+    bytes: Array<Byte>,
+    certificatePem: Array<Byte>,
+    privateKeyPem: Array<Byte>,
+    password: String? = None,
+    reason: String = "",
+    capacity: Int = 32768
+): Array<Byte> = signPdfWith(bytes, reason, capacity) { payload ->
+    val handle = loadIdentity(certificatePem, privateKeyPem, password ?: "")
+    @Unsafe {
+        try {
+            val result = payload
+                .withDataPointer { p, n ->
+                    @Unsafe {
+                        return@withDataPointer sign(handle, p, n)
+                    }
+                } ?:
+                throw PdfException(PdfError.OutputFailure, "sign detached PDF data")
+            try {
+                return@signPdfWith resultBytes(result)
+            } finally {
+                dropResult(result)
+            }
+        } finally {
+            dropIdentity(handle)
+        }
+    }
+}
+
+/** None requests OpenSSL's default trust paths. Some uses only the supplied PEM anchors.
+ * A valid earlier revision does not establish the integrity of subsequent edits. */
+public fun verifyPdfSignatures(
+    bytes: Array<Byte>,
+    trustPem: Array<Byte>? = None
+): Array<PdfSignatureResult> = verifyPdfSignaturesWith(bytes) { payload, cms ->
+    val trust = trustPem ?: Array<Byte>(1L) { _ -> 0.toByte() }
+    @Unsafe {
+        val result = payload
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    return@withDataPointer cms
+                        .withDataPointer { der, count ->
+                            @Unsafe {
+                                return@withDataPointer trust
+                                    .withDataPointer { roots, length ->
+                                        @Unsafe {
+                                            val size = when (trustPem) {
+                                                case None -> -1L
+                                                case Some(_) -> length
+                                            }
+                                            return@withDataPointer verify(
+                                                p,
+                                                n,
+                                                der,
+                                                count,
+                                                roots,
+                                                size
+                                            )
+                                        }
+                                    }
+                            }
+                        }
+                }
+            } ?:
+            return@verifyPdfSignaturesWith PdfCmsCheck(false)
+        try {
+            val name = String.fromUtf8(resultBytes(result))
+            return@verifyPdfSignaturesWith PdfCmsCheck(true, trusted(result), name)
+        } finally {
+            dropResult(result)
+        }
+    }
+}

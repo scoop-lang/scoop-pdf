@@ -15,8 +15,8 @@ path = "src"
 "scoop:scoop.graphics" = "0.1.8"
 "scoop:scoop.graphics.text" = "0.1.7"
 "scoop:scoop.pdf" = "0.1.1"
-"scoop:scoop.pdf.writer" = "0.1.1"
-"scoop:scoop.pdf.reader" = "0.1.0"
+"scoop:scoop.pdf.writer" = "0.1.2"
+"scoop:scoop.pdf.reader" = "0.1.1"
 
 [registry]
 default = "https://registry.scoop-lang.org/"

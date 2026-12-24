@@ -142,15 +142,17 @@ private fun record(
     end,
     (c.flags and 1) != 0,
     mappingError,
-    contour(info, c, i, count, read), origin(info, c), direction(code)
+    contour(info, c, i, count, read), origin(info, c), direction(code), (c.flags and 64) != 0
 )
 
-/** Keep the UTF-8 projection in backend order. The character loop never reorders by position. */
+/** Build the complete native projection before applying an optional reading policy. */
 internal fun projectText(
     info: PdfPageInfo,
     count: Long,
     limit: Long,
     cancellation: PdfCancellation? = None,
+    readingOrder: PdfReadingOrder = PdfReadingOrder.Native,
+    textVisibility: PdfTextVisibility = PdfTextVisibility.All,
     read: (Long) -> NativeCharacter
 ): PdfTextPage {
     val text = StringBuilder()
@@ -210,19 +212,28 @@ internal fun projectText(
     checkCancellation(cancellation)
     val index = TextIndex(text.toString())
     checkCancellation(cancellation)
+    val view = readingProjection(
+        ReadingProjection(index, chars.toArray(), lines.toArray()),
+        readingOrder, textVisibility, limit, cancellation
+    )
+    if (partial && view.omitted.size > 0L) {
+        partial = false
+        for (record in view.records) {
+            if (record.mappingError) {
+                partial = true
+                break
+            }
+        }
+    }
     val status = if (partial)
         PdfTextStatus.Partial
-    else if (offset == 0L) PdfTextStatus.Empty else PdfTextStatus.Available
-    val records = chars.toArray()
-    val rows = projectLines(index, lines.toArray(), records, cancellation)
+    else if (view.records.size == 0L) PdfTextStatus.Empty else PdfTextStatus.Available
+    val vertical = view.order.vertical()
+    val rows = projectLines(view.index, view.logical, view.records, cancellation, vertical)
     return PdfTextPage(
-        info.documentId,
-        info.index,
-        status,
-        index,
-        rows,
-        records,
-        geometry(index, rows, records, cancellation)
+        info.documentId, info.index, status, view.index, rows, view.records,
+        geometry(view.index, rows, view.records, cancellation, vertical),
+        readingOrder, view.order, textVisibility, view.omitted, view.lookup
     )
 }
 
@@ -232,14 +243,17 @@ private fun geometry(
     index: TextIndex,
     rows: Array<PdfTextLine>,
     chars: Array<PdfCharacter>,
-    cancellation: PdfCancellation?
+    cancellation: PdfCancellation?,
+    vertical: Boolean
 ): Array<PdfTextFragment> {
     val parts = ArrayList<PdfTextFragment>()
     val directions = ArrayList<PdfDirection>()
     var line = 0L
-    for (c in chars) {
-        if (c.nativeIndex % 256L == 0L) checkCancellation(cancellation)
-        val q = c.quad ?: continue
+    for (i in 0L..<chars.size) {
+        if (i % 256L == 0L) checkCancellation(cancellation)
+        val c = chars[i]
+        val original = c.quad ?: continue
+        val q = if (vertical) verticalQuad(original) else original
         while (line + 1L < rows.size && c.start >= rows[line].end)
             line += 1L
         if (c.start >= rows[line].visibleEnd) continue
@@ -258,6 +272,7 @@ private fun geometry(
     return Array<PdfTextFragment>(parts.size) { i ->
         if (i % 256L == 0L) checkCancellation(cancellation)
         val p = parts[i]
+        if (vertical) return@Array p
         if (directions[i] != PdfDirection.Unknown)
             return@Array p.{rtl: directions[i] == PdfDirection.RightToLeft}
         val q = p.quad

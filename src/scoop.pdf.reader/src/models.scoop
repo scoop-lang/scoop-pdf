@@ -24,12 +24,24 @@ public struct PdfReadLimits(
     val maxCopyBytes: Long = 8388608L
 )
 
+/** Optional geometric interpretation of the page in intrinsic display coordinates. */
+public enum PdfReadingOrder {
+    Native, ColumnsLeftToRight, ColumnsRightToLeft, VerticalRightToLeft, VerticalLeftToRight
+}
+
+/** PaintedOnly excludes explicitly nonpainting text. Unknown visibility is retained. */
+public enum PdfTextVisibility {
+    All, PaintedOnly
+}
+
 public struct PdfOpenOptions(
     val password: String? = None,
     val limits: PdfReadLimits = PdfReadLimits(),
     /** An optional host policy. It may restrict, never expand, the file's permissions. */
     val permissions: PdfPermissions? = None,
-    val cancellation: PdfCancellation? = None
+    val cancellation: PdfCancellation? = None,
+    val readingOrder: PdfReadingOrder = PdfReadingOrder.Native,
+    val textVisibility: PdfTextVisibility = PdfTextVisibility.All
 )
 
 public struct PdfCopyOptions(
@@ -170,5 +182,18 @@ public struct PdfCharacter(
     val mappingError: Boolean,
     val quad: PdfQuad?,
     val origin: PdfPoint? = None,
-    val direction: PdfDirection = PdfDirection.Unknown
+    val direction: PdfDirection = PdfDirection.Unknown,
+    /** True only when the text rendering state explicitly suppresses paint. */
+    val hidden: Boolean = false
+)
+
+/** Source metadata for a record with no bytes in the selected reading projection. */
+public struct PdfOmittedCharacter(
+    val nativeIndex: Long,
+    val hidden: Boolean,
+    val generated: Boolean,
+    val mappingError: Boolean,
+    val quad: PdfQuad?,
+    val origin: PdfPoint?,
+    val direction: PdfDirection
 )

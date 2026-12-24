@@ -1,0 +1,38 @@
+package scoop.pdf.signature
+
+import scoop.test.*
+import scoop.pdf.*
+import scoop.platform.env.environmentVariable
+import scoop.platform.fs.*
+
+/** Integration harness supplies a disposable certificate outside the checkout. */
+@Test
+private class NativeSigning {
+    @Test
+    fun pemIdentity() {
+        val root = environmentVariable("SCOOP_PDF_TEST_IDENTITY")?.decodeUtf8() ?: return
+        val original = Path.fromString(root + "/original.pdf").readAllBytes()
+        val cert = Path.fromString(root + "/cert.pem").readAllBytes()
+        val key = Path.fromString(root + "/key.pem").readAllBytes()
+        assertFailsWith<PdfException> { signPdf(original, cert, key, Some("incorrect")) }
+        val first = signPdf(original, cert, key, Some("ephemeral"), "审阅")
+        Path.fromString(root + "/signed.pdf").writeAllBytes(first)
+        val untrusted = verifyPdfSignatures(first)[0L]
+        assertTrue(untrusted.valid)
+        assertFalse(untrusted.trusted)
+        val second = signPdf(first, cert, key, Some("ephemeral"), "Approved")
+        Path.fromString(root + "/countersigned.pdf").writeAllBytes(second)
+        val signatures = verifyPdfSignatures(second, Some(cert))
+        assertEquals(2L, signatures.size)
+        assertTrue(signatures[0L].valid && signatures[0L].trusted)
+        assertFalse(signatures[0L].coversDocument)
+        assertEquals("审阅", signatures[0L].reason)
+        assertTrue(signatures[1L].valid && signatures[1L].trusted && signatures[1L].coversDocument)
+        assertEquals("Approved", signatures[1L].reason)
+        val modified = Array<Byte>(second.size) { i -> if (i == 7L) 54.toByte() else second[i] }
+        for (signature in verifyPdfSignatures(modified, Some(cert))) {
+            assertFalse(signature.valid)
+            assertFalse(signature.trusted)
+        }
+    }
+}

@@ -1,0 +1,9 @@
+package scoop.pdf.ui
+
+import scoop.pdf.reader.*
+import scoop.platform.fs.Path as FilePath
+
+/** The file is opened on the reader thread and can be read on demand. */
+public fun PdfView.openFile(file: FilePath, options: PdfOpenOptions = PdfOpenOptions()) {
+    openSource(options) { openPdfFile(file, options) }
+}

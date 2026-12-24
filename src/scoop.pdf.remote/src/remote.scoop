@@ -1,0 +1,153 @@
+package scoop.pdf.remote
+
+import scoop.pdf.*
+import scoop.pdf.reader.*
+
+/** A complete 200 response, or one 206 response with inclusive start and
+ * known resource length. Transport must enforce identity encoding and bound the body. */
+public enum PdfRangeReply {
+    Complete(Array<Byte>),
+    Partial(Long, Long, String?, Array<Byte>)
+}
+
+/** count == 0 requests a complete response. A supplied validator must be sent
+ * with the request. Never combine bytes from different resources or revisions. */
+public interface PdfTransport : Closeable {
+    public fun fetch(offset: Long, count: Long, validator: String?, limit: Long): PdfRangeReply
+}
+
+internal fun unavailable(message: String): Nothing = throw PdfException(
+    PdfError.InputFailure,
+    message
+)
+
+private fun strong(value: String): Boolean {
+    var count = 0
+    var last = -1
+    for (ch in value) {
+        if (count == 0 && ch.code != 34) return false
+        if (count > 1 && last == 34) return false
+        if (ch.code < 33 || ch.code > 126) return false
+        last = ch.code
+        count += 1
+    }
+    return count >= 2 && last == 34
+}
+
+private fun checkLength(length: Long, maximum: Long) {
+    if (length <= 0L) unavailable("empty remote PDF")
+    if (length > maximum) throw PdfException(PdfError.LimitExceeded, "remote PDF exceeds limit")
+}
+
+private class RemoteSource(
+    private val transport: PdfTransport,
+    public override val length: Long,
+    private val version: String,
+    first: Array<Byte>
+) : PdfRangeSource {
+    private var initial: Array<Byte>? = Some(first)
+
+    public override fun read(offset: Long, count: Long): Array<Byte> {
+        if (offset == 0L) {
+            val cached = initial ?: unavailable("duplicate PDF prefix request")
+            initial = None
+            return cached
+        }
+        when (transport.fetch(offset, count, Some(version), count)) {
+            case Complete(_) -> unavailable("PDF range ignored after initial response")
+
+            case Partial(val start, val total, val validator, val data) -> {
+                if (start !=
+                    offset ||
+                    total !=
+                    length ||
+                    validator !=
+                    Some(version) ||
+                    data.size !=
+                    count
+                )
+                    unavailable("remote PDF version or byte range changed")
+                return data
+            }
+        }
+    }
+    public override fun close() {
+        transport.close()
+    }
+}
+
+private fun complete(transport: PdfTransport, maximum: Long): Array<Byte> {
+    checkLength(1L, maximum)
+    when (transport.fetch(0L, 0L, None, maximum)) {
+        case Complete(val data) -> {
+            checkLength(data.size, maximum)
+            return data
+        }
+
+        case Partial(_, _, _, _) -> unavailable("expected a complete PDF response")
+    }
+}
+
+public fun downloadPdf(transport: PdfTransport, maximum: Long = 134217728L): Array<Byte> = transport
+    .use { t -> complete(t, maximum) }
+
+/** A validated, immutable prefix can be shared by independent reader threads.
+ * Each open gets a new sparse cache and a transport pinned to this same object. */
+internal class RemotePrefix(
+    private val bytes: Array<Byte>,
+    private val length: Long,
+    private val version: String,
+    private val blockSize: Int
+) {
+    fun open(transport: PdfTransport, options: PdfOpenOptions): PdfDocument {
+        if (bytes.size == length) {
+            transport.close()
+            return openPdf(bytes, options)
+        }
+        return openPdfRange(RemoteSource(transport, length, version, bytes), options, blockSize)
+    }
+}
+
+private fun fullPrefix(bytes: Array<Byte>): RemotePrefix = RemotePrefix(bytes, bytes.size, "", 0)
+
+/** Without a strong validator discard all partial bytes, then fetch a complete response. */
+internal fun probe(transport: PdfTransport, options: PdfOpenOptions, blockSize: Int): RemotePrefix {
+    if (blockSize < 4096 || blockSize > 1048576)
+        throw IllegalArgumentException(Some("PDF remote block size"))
+    val maximum = options.limits.maxInputBytes
+    checkLength(1L, maximum)
+    val count = if (maximum < blockSize.toLong()) maximum else blockSize.toLong()
+    options.cancellation?.throwIfCancelled()
+    val reply = transport.fetch(0L, count, None, maximum)
+    options.cancellation?.throwIfCancelled()
+    when (reply) {
+        case Complete(val bytes) -> {
+            checkLength(bytes.size, maximum)
+            return fullPrefix(bytes)
+        }
+
+        case Partial(val start, val total, val tag, val bytes) -> {
+            checkLength(total, maximum)
+            val expected = if (total < count) total else count
+            if (start != 0L || expected != bytes.size) unavailable("unexpected PDF prefix")
+            if (total == bytes.size) return fullPrefix(bytes)
+            val version = tag ?: ""
+            if (!strong(version)) return fullPrefix(complete(transport, maximum))
+            return RemotePrefix(bytes, total, version, blockSize)
+        }
+    }
+}
+
+public fun openRemotePdf(
+    transport: PdfTransport,
+    options: PdfOpenOptions = PdfOpenOptions(),
+    blockSize: Int = 65536
+): PdfDocument {
+    val prefix = try {
+        probe(transport, options, blockSize)
+    } catch (error: Throwable) {
+        transport.close()
+        throw error
+    }
+    return prefix.open(transport, options)
+}

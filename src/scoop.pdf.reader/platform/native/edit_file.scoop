@@ -1,0 +1,76 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+import scoop.platform.fs.*
+import scoop.platform.io.*
+import scoop.platform.memory.NativeByteBuffer
+
+/** Snapshot a seekable file before editing. The input handle closes before returning. */
+public fun editPdfFile(path: Path, options: PdfEditOptions = PdfEditOptions()): PdfEditor {
+    val snapshot = File
+        .open(path)
+        .use { file ->
+            val size = file.size()
+            if (size <= 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF")
+            checkLimits(size <= options.limits.maxInputBytes, "PDF input exceeds limit")
+            val bytes = MutableArray<Byte>(size) { _ -> 0.toByte() }
+            NativeByteBuffer
+                .allocate(65536L)
+                .use { buffer ->
+                    var offset = 0L
+                    while (offset < size) {
+                        buffer.clear()
+                        val remaining = size - offset
+                        val count = if (remaining > buffer.capacity) buffer.capacity else remaining
+                        val n = file.readInto(buffer, count)
+                        if (n <= 0L) throw PdfException(PdfError.InputFailure, "short PDF read")
+                        buffer.readInto(bytes, offset, n)
+                        offset += n
+                    }
+                }
+            if (file.size() != size) throw PdfException(PdfError.InputFailure, "PDF size changed")
+            bytes.toArray()
+        }
+    return editPdf(snapshot, options)
+}
+
+/** Serialize fully before staging beside the target. Existing files change only on rename. */
+public fun PdfEditor.saveFile(
+    path: Path,
+    mode: PdfSaveMode = PdfSaveMode.Full,
+    replaceExisting: Boolean = true
+) {
+    if (path.fileName == None) invalid("expected a PDF file path")
+    val bytes = save(mode)
+    val parent = path.parent ?: Path.fromString(".")
+    val folder = if (parent == Path.fromString("")) Path.fromString(".") else parent
+    val stage = createTempFile(Some(folder), ".scoop-pdf-")
+    try {
+        File
+            .open(stage, OpenOptions(read = false, write = true))
+            .use { file ->
+                NativeByteBuffer
+                    .allocate(65536L)
+                    .use { buffer ->
+                        var offset = 0L
+                        while (offset < bytes.size) {
+                            val remaining = bytes.size - offset
+                            val count = if (remaining > 65536L) 65536L else remaining
+                            buffer.clear()
+                            buffer.writeBytes(bytes, offset, count)
+                            file.writeFully(buffer)
+                            offset += count
+                        }
+                    }
+                file.syncAll()
+            }
+        stage.moveTo(path, replaceExisting)
+    } catch (error: Throwable) {
+        try {
+            stage.delete()
+        } catch (_: Throwable) {
+            Unit
+        }
+        throw error
+    }
+}

@@ -1,0 +1,242 @@
+package scoop.pdf.reader
+
+import scoop.text.*
+
+/** Both offsets and source indices remain relative to the original extraction until emit(). */
+internal enum ReadingKind {
+    Ink, Space, Break
+}
+
+internal struct ReadingUnit(
+    val first: Long,
+    val after: Long,
+    val kind: ReadingKind,
+    val generated: Boolean,
+    val hidden: Boolean
+)
+
+internal struct ReadingProjection(
+    val index: TextIndex,
+    val records: Array<PdfCharacter>,
+    val logical: Array<PdfTextLine>,
+    val order: PdfReadingOrder = PdfReadingOrder.Native,
+    val omitted: Array<PdfOmittedCharacter> = [],
+    val lookup: Array<Long>? = None
+)
+
+internal fun PdfReadingOrder.vertical(): Boolean = this ==
+    PdfReadingOrder.VerticalLeftToRight ||
+    this ==
+    PdfReadingOrder.VerticalRightToLeft
+
+private fun readingKind(code: Int): ReadingKind {
+    if (code == 10) return ReadingKind.Break
+    if (code ==
+        32 ||
+        code ==
+        9 ||
+        code ==
+        160 ||
+        code ==
+        0x3000 ||
+        (code >= 0x2000 && code <= 0x200a)
+    )
+        return ReadingKind.Space
+    return ReadingKind.Ink
+}
+
+// Never detach a combining mark, UTF-16 pair or half of a CRLF. Mixed or
+// uncertain paint states stay visible rather than losing a grapheme.
+private fun readingUnits(
+    raw: ReadingProjection,
+    cancellation: PdfCancellation?
+): Array<ReadingUnit> {
+    val units = ArrayList<ReadingUnit>()
+    val edges = raw.index.graphemes
+    var start = 0L
+    var edge = 0L
+    var record = 0L
+    for (ch in raw.index.text) {
+        if (start == edges[edge]) {
+            if (edge % 256L == 0L) checkCancellation(cancellation)
+            val first = record
+            var hidden = true
+            var generated = true
+            edge += 1L
+            while (record < raw.records.size && raw.records[record].start < edges[edge]) {
+                val c = raw.records[record]
+                hidden = hidden && c.hidden
+                generated = generated && c.generated
+                record += 1L
+            }
+            units.add(ReadingUnit(first, record, readingKind(ch.code), generated, hidden))
+        }
+        start += scalarSize(ch.code)
+    }
+    return units.toArray()
+}
+
+// A PDFium-generated gap between two visible runs is meaningful. When a
+// hidden run disappears, keep at most one such gap, preferring its line break.
+// User-authored spaces are independent content, including leading spaces.
+private fun paintedUnits(
+    source: Array<ReadingUnit>,
+    cancellation: PdfCancellation?
+): Array<ReadingUnit> {
+    val output = ArrayList<ReadingUnit>()
+    var first = 0L
+    var separator = -1L
+    var excluded = false
+    for (i in 0L..source.size) {
+        if (i % 256L == 0L) checkCancellation(cancellation)
+        if (i < source.size) {
+            val unit = source[i]
+            if (unit.hidden) {
+                excluded = true
+                continue
+            }
+            if (unit.generated && unit.kind != ReadingKind.Ink) {
+                if (separator < 0L || unit.kind == ReadingKind.Break) separator = i
+                continue
+            }
+        }
+        if (!excluded) {
+            for (j in first..<i)
+                output.add(source[j])
+        } else if (separator >= 0L && output.size > 0L && i < source.size) {
+            output.add(source[separator])
+        }
+        if (i < source.size) output.add(source[i])
+        first = i + 1L
+        separator = -1L
+        excluded = false
+    }
+    return output.toArray()
+}
+
+/** Rebuild only when the layout or visibility policy changes the projection.
+ * Coalesce consecutive source bytes so a long unchanged line needs one slice.
+ */
+private class ReadingWriter(
+    val raw: ReadingProjection,
+    val limit: Long,
+    val cancellation: PdfCancellation?
+) {
+    private val text = StringBuilder()
+    private val records = ArrayList<PdfCharacter>()
+    private val lines = ArrayList<PdfTextLine>()
+    private val lookup = MutableArray<Long>(raw.records.size) { _ -> -1L }
+    private var pending = 0L
+    private var until = 0L
+    private var offset = 0L
+    private var line = 0L
+
+    private fun flush() {
+        if (pending < until) text.append(raw.index.slice(ByteRange(pending, until)))
+        pending = until
+    }
+
+    private fun reserve(bytes: Long) {
+        checkLimits(bytes <= limit - offset, "PDF reading projection exceeds byte limit")
+        offset += bytes
+    }
+
+    // A synthetic boundary belongs to the projection alone. Its source span
+    // is empty; the next glyph keeps its exact native index and actual quad.
+    private fun separator() {
+        flush()
+        reserve(1L)
+        text.append('\n')
+        lines.add(PdfTextLine(line, offset, offset - 1L))
+        line = offset
+    }
+
+    private fun emit(unit: ReadingUnit) {
+        val first = raw.records[unit.first].start
+        val end = raw.records[unit.after - 1L].end
+        val shift = offset - first
+        reserve(end - first)
+        if (first != until) {
+            flush()
+            pending = first
+        }
+        until = end
+        for (i in unit.first..<unit.after) {
+            val c = raw.records[i]
+            lookup[c.nativeIndex] = records.size
+            records.add(c.{start: c.start + shift, end: c.end + shift})
+        }
+        if (unit.kind == ReadingKind.Break) {
+            lines.add(PdfTextLine(line, offset, first + shift))
+            line = offset
+        }
+    }
+
+    fun build(
+        units: Array<ReadingUnit>,
+        plan: Array<Long>,
+        order: PdfReadingOrder
+    ): ReadingProjection {
+        for (i in 0L..<plan.size) {
+            if (i % 256L == 0L) checkCancellation(cancellation)
+            val at = plan[i]
+            if (at < 0L) separator() else emit(units[at])
+        }
+        flush()
+        if (offset > 0L) lines.add(PdfTextLine(line, offset, offset))
+        val omitted = ArrayList<PdfOmittedCharacter>()
+        for (c in raw.records) {
+            if (c.nativeIndex % 256L == 0L) checkCancellation(cancellation)
+            if (lookup[c.nativeIndex] < 0L) {
+                omitted
+                    .add(
+                        PdfOmittedCharacter(
+                            c.nativeIndex, c.hidden, c.generated,
+                            c.mappingError, c.quad, c.origin, c.direction
+                        )
+                    )
+            }
+        }
+        val index = TextIndex(text.toString())
+        checkCancellation(cancellation)
+        return ReadingProjection(
+            index, records.toArray(), lines.toArray(), order, omitted.toArray(), Some(
+                lookup.toArray()
+            )
+        )
+    }
+}
+
+internal fun readingProjection(
+    raw: ReadingProjection,
+    requested: PdfReadingOrder,
+    visibility: PdfTextVisibility,
+    limit: Long,
+    cancellation: PdfCancellation?
+): ReadingProjection {
+    if (raw.records.size == 0L) return raw
+    var filtering = false
+    if (visibility == PdfTextVisibility.PaintedOnly) {
+        for (record in raw.records) {
+            if (record.nativeIndex % 256L == 0L) checkCancellation(cancellation)
+            if (record.hidden) {
+                filtering = true
+                break
+            }
+        }
+    }
+    if (requested == PdfReadingOrder.Native && !filtering) return raw
+    val source = readingUnits(raw, cancellation)
+    val units = if (filtering) paintedUnits(source, cancellation) else source
+    val plan = readingPlan(units, raw.records, requested, cancellation)
+    return when (plan) {
+        case Some(val steps) ->
+            ReadingWriter(raw, limit, cancellation).build(units, steps, requested)
+
+        case None -> {
+            if (units.size == source.size) return raw
+            val native = Array<Long>(units.size) { i -> i }
+            ReadingWriter(raw, limit, cancellation).build(units, native, PdfReadingOrder.Native)
+        }
+    }
+}

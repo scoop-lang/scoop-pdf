@@ -1,0 +1,80 @@
+package scoop.examples.preview
+
+import scoop.pdf.signature.*
+import scoop.platform.fs.Path
+import scoop.window.FileTypes
+
+private val pem: FileTypes get() = FileTypes.Extensions(["pem", "crt", "key"])
+
+internal fun Preview.sign() {
+    if (!editable) return
+    chooseFile("选择签名证书 · PEM", pem) { certificate ->
+        chooseFile("选择本地私钥 · PEM", pem) { key ->
+            prompt
+                .show("签署文稿", "签名原因将写入 PDF，可留空。", "继续", Some("")) { reason ->
+                    prompt
+                        .show(
+                            "私钥密码", "未加密的 PEM 私钥请留空。签署后请另存副本。", "签名",
+                            Some(""), password = true
+                        ) { password -> signWith(certificate, key, reason, password) }
+                }
+        }
+    }
+}
+
+/** Only the worker reads the key. The password and key are never added to document history. */
+internal fun Preview.signWith(certificate: Path, key: Path, reason: String, password: String) {
+    change("签署文稿", reading.value.page) { _, before ->
+        val signed = signPdf(
+            before.bytes, readDocument(certificate), readDocument(key),
+            password = if (password == "") None else Some(password), reason = reason
+        )
+        val results = verifyPdfSignatures(signed)
+        var intact = false
+        for (result in results)
+            if (result.valid && result.coversDocument) intact = true
+        if (!intact) throw IllegalStateException(Some("新签名未能通过完整性检查，文稿保持不变"))
+        signed
+    }
+}
+
+internal fun Preview.verifyWithAnchor() {
+    chooseFile("选择用于本次验证的信任证书 · PEM", pem) { path -> verifySignatures(Some(path)) }
+}
+
+internal fun Preview.verifySignatures(anchor: Path?) {
+    val doc = history?.current ?: return
+    if (!available) return
+    perform(
+        "验证签名",
+        { _ ->
+            val trust = when (anchor) {
+                case Some(val file) -> Some(readDocument(file))
+                case None -> None
+            }
+            verifyPdfSignatures(doc.bytes, trust)
+        },
+        { results ->
+            if (results.size == 0L)
+                message.value = "文稿没有签名"
+            else
+                showResult(results, results.size - 1L)
+        }
+    )
+}
+
+private fun Preview.showResult(results: Array<PdfSignatureResult>, index: Long) {
+    val result = results[index]
+    val integrity = if (result.valid) "内容完整性检查通过" else "未能验证内容完整性"
+    val trust = if (result.trusted) "证书链受信任" else "证书链未建立信任"
+    val coverage = if (result.coversDocument) "签名覆盖整份文稿" else "签名未覆盖整份文稿"
+    val author = if (result.valid && result.signer != "") "\n签署人　" + result.signer else ""
+    val reason = if (result.valid && result.reason != "") "\n签名原因　" + result.reason else ""
+    prompt
+        .show(
+            "签名 " + (index + 1L).toString() + " / " + results.size.toString(),
+            integrity + "\n" + trust + "\n" + coverage + author + reason, "完成",
+            secondary = if (results.size > 1L) "查看其他签名" else "",
+            onSecondary = { showResult(results, (index + 1L) % results.size) }
+        ) { _ -> Unit }
+}

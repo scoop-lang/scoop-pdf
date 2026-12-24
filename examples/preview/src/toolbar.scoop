@@ -1,0 +1,180 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.icons.lucide.*
+import scoop.icons.lucide.search as searchIcon
+import scoop.icons.lucide.save as saveIcon
+import scoop.pdf.ui.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.component.input as field
+import scoop.ui.component.frame as box
+import scoop.ui.component.icon as glyph
+import scoop.ui.component.row as line
+import scoop.ui.style.*
+
+internal fun Preview.toolbar(): View {
+    val owner = this
+    val r = reading.value
+    val usable = available
+    val title = name.value + if (dirty.value) " · 已修改" else ""
+    return windowDragRegion(
+        box(
+            line {
+                alignment = CrossAlignment.Center
+                spacing = 4.0
+                item(
+                    control(
+                        panelLeft, "显示或隐藏边栏", { owner.sidebar.value = !owner.sidebar.value },
+                        selected = owner.sidebar.value
+                    )
+                ) { shrink = 0.0 }
+                item(divider(true))
+                item(control(folder, "打开 PDF", { owner.browse() }, !owner.locked))
+                item(control(saveIcon, "保存", { owner.save() }, owner.editable))
+                item(
+                    box(caption(title, 13.5, ink, 600)) {
+                        padding = Some(Insets(6.0, 0.0, 0.0, 0.0))
+                    }
+                ) {
+                    grow = 1.0
+                    basis = FlexBasis.Fixed(0.0)
+                }
+                item(
+                    control(chevronLeft, "上一页", { owner.jump(r.page - 1L) }, usable && r.page > 0L)
+                )
+                item(
+                    textControl(
+                        r.number,
+                        { owner.askPage("前往页码", "前往") { n -> owner.jump(n) } },
+                        enabled = usable
+                    )
+                )
+                item(
+                    control(
+                        chevronRight,
+                        "下一页",
+                        { owner.jump(r.page + 1L) },
+                        usable && r.page + 1L < r.count
+                    )
+                )
+                item(divider(true))
+                item(control(minus, "缩小", { owner.panel?.scale(0.8) }, usable))
+                item(textControl(r.percent, { owner.actualSize() }, enabled = usable))
+                item(control(plus, "放大", { owner.panel?.scale(1.25) }, usable))
+                item(control(fitIcon, "适合宽度", { owner.viewer?.fitWidth() }, usable))
+                item(control(rotateIcon, "旋转视图", { owner.panel?.rotate() }, usable))
+                item(divider(true))
+                item(
+                    control(
+                        annotateIcon,
+                        "显示或隐藏标记栏",
+                        { owner.toggleMarkup() },
+                        owner.editable,
+                        owner.editing.value
+                    )
+                )
+                item(owner.commands.moreMenu())
+                item(owner.searchBox()) { shrink = 0.0 }
+            }
+        ) { padding = Some(Insets(6.0, 0.0, 14.0, 0.0)) }
+    )
+}
+
+internal fun Preview.actualSize() {
+    if (available) panel?.scale(1.0 / reading.value.zoom)
+}
+
+private fun Preview.searchBox(): View {
+    val owner = this
+    val enabled = reading.value.canSearch
+    return box(
+        line {
+            alignment = CrossAlignment.Center
+            spacing = 4.0
+            item(
+                glyph(searchIcon) {
+                    size = 15.0
+                    color = Some(muted)
+                }
+            )
+            item(
+                field(owner.search) {
+                    this.enabled = enabled
+                    placeholder = if (enabled) "搜索" else "搜索不可用"
+                    chrome = TextFieldChrome.Bare
+                    focus = FocusOptions(Some(owner.searchFocus))
+                    onEdited = { _ -> owner.find() }
+                    onSubmit = { _ -> owner.next() }
+                    semantics = ComponentSemantics(name = Some("在 PDF 中搜索"))
+                }
+            ) {
+                grow = 1.0
+                basis = FlexBasis.Fixed(0.0)
+            }
+            if (owner.search.text != "")
+                item(
+                    control(
+                        x,
+                        "清除搜索",
+                        {
+                            owner.search.replaceAll("")
+                            owner.viewer?.clearSearch()
+                            owner.panel?.focusPage()
+                        }
+                    )
+                )
+        }
+    ) {
+        width = Some(188.0)
+        height = Some(30.0)
+        padding = Some(Insets(9.0, 0.0, 3.0, 0.0))
+        style {
+            corners(Corners.all(8.0))
+            background(Some(Paint(ink.withAlpha(0.06))))
+        }
+    }
+}
+
+internal fun Preview.statusBar(): View {
+    val owner = this
+    val r = reading.value
+    val status = if (busy.value != "")
+        busy.value + "…"
+    else if (message.value != "")
+        message.value
+    else if (!r.ready)
+        "正在打开文稿…"
+    else if (editing.value)
+        tool.value.hint
+    else if (r.selected) "已选择文字" else if (current.value?.online == Some(true)) "在线浏览 · 只读" else ""
+    return box(
+        line {
+            alignment = CrossAlignment.Center
+            spacing = 8.0
+            item(caption(status)) {
+                grow = 1.0
+                basis = FlexBasis.Fixed(0.0)
+            }
+            if (r.matches != "") {
+                item(caption(r.matches, 12.0, ink))
+                item(control(chevronUp, "上一处匹配", { owner.next(true) }, r.found))
+                item(control(chevronDown, "下一处匹配", { owner.next() }, r.found))
+                item(divider(true))
+            }
+            if (r.ready) {
+                item(
+                    textControl(
+                        if (r.mode == PdfViewMode.Continuous) "连续滚动" else "单页",
+                        { owner.panel?.toggleMode() }
+                    )
+                )
+                item(divider(true))
+                item(caption("第 " + (r.page + 1L).toString() + " 页，共 " + r.count.toString() + " 页"))
+            }
+        }
+    ) {
+        height = Some(30.0)
+        padding = Some(Insets(14.0, 0.0, 14.0, 0.0))
+    }
+}

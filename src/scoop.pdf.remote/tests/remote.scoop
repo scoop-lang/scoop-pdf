@@ -1,0 +1,102 @@
+package scoop.pdf.remote
+
+import scoop.test.*
+import scoop.compiler.includeBytes
+import scoop.pdf.*
+import scoop.pdf.reader.*
+
+private class Source(
+    private val weak: Boolean = false,
+    private val change: Boolean = false,
+    private val truncated: Boolean = false,
+    private val ignore: Boolean = false
+) : PdfTransport {
+    val data = includeBytes("linearized.pdf")
+    var delivered = 0L
+    var requests = 0L
+    var closes = 0
+    var cancelOnRead: PdfCancellation? = None
+    public override fun fetch(
+        offset: Long,
+        count: Long,
+        validator: String?,
+        limit: Long
+    ): PdfRangeReply {
+        requests += 1L
+        cancelOnRead?.cancel()
+        if (count == 0L || ignore) {
+            delivered += data.size
+            return PdfRangeReply.Complete(data)
+        }
+        if (offset != 0L) assertEquals("\"v1\"", validator ?: "")
+        val tag = if (weak) "W/\"v1\"" else if (change && offset > 0L) "\"v2\"" else "\"v1\""
+        val size = if (truncated) count - 1L else count
+        val part = Array<Byte>(size) { i -> data[i + offset] }
+        delivered += part.size
+        return PdfRangeReply.Partial(offset, data.size, Some(tag), part)
+    }
+    public override fun close() {
+        closes += 1
+    }
+}
+
+@Test
+private class Ranges {
+    @Test
+    fun pageReadsAndCache() {
+        val transport = Source()
+        openRemotePdf(transport, blockSize = 4096)
+            .use { doc ->
+                assertEquals(20L, doc.pageCount)
+                assertTrue(doc.render(0L, PdfRenderRequest(1.0)).width > 0)
+                val first = transport.delivered
+                assertTrue(first < transport.data.size)
+                assertTrue(doc.textPage(0L).text != "")
+                assertEquals(first, transport.delivered)
+                assertTrue(doc.textPage(19L).text != "")
+                doc.metadata()
+                assertEquals(transport.data.size, transport.delivered)
+            }
+        assertEquals(1, transport.closes)
+    }
+
+    @Test
+    fun cancelInFlightBlockAndRetry() {
+        val transport = Source()
+        openRemotePdf(transport, blockSize = 4096)
+            .use { doc ->
+                val token = PdfCancellation()
+                transport.cancelOnRead = Some(token)
+                val before = transport.requests
+                assertFailsWith<PdfCancelledException> { doc.textPage(19L, Some(token)) }
+                assertEquals(before + 1L, transport.requests)
+                transport.cancelOnRead = None
+                assertTrue(doc.textPage(19L).text != "")
+            }
+        assertEquals(1, transport.closes)
+    }
+
+    @Test
+    fun noMixedVersions() {
+        val changed = Source(change = true)
+        assertFailsWith<PdfException> {
+            openRemotePdf(changed, blockSize = 4096).use { doc -> doc.metadata() }
+        }
+        assertEquals(1, changed.closes)
+        val short = Source(truncated = true)
+        assertFailsWith<PdfException> { openRemotePdf(short, blockSize = 4096).close() }
+        assertEquals(1, short.closes)
+    }
+
+    @Test
+    fun fullResponseAndWeakValidator() {
+        val ignored = Source(ignore = true)
+        openRemotePdf(ignored, blockSize = 4096).use { doc -> assertEquals(20L, doc.pageCount) }
+        assertEquals(1L, ignored.requests)
+        assertEquals(1, ignored.closes)
+        val weak = Source(weak = true)
+        openRemotePdf(weak, blockSize = 4096).use { doc -> assertEquals(20L, doc.pageCount) }
+        assertEquals(2L, weak.requests)
+        assertEquals(1, weak.closes)
+    }
+}

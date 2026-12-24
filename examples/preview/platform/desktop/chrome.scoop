@@ -1,0 +1,5 @@
+package scoop.examples.preview
+
+import scoop.window.*
+
+fun configureWindow(window: Window): WindowFrame = WindowFrame.System(WindowContentMode.Standard)

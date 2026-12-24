@@ -4,27 +4,30 @@
 
 ## 当前实现
 
-[工作区](../Cone.toml)包含五个库。阅读器使用 [PDFium 版本锁](../scripts/pdfium.lock.json)选择支持仓库中单独发布的动态库。Unicode 位置映射已由 [scoop.text](https://github.com/scoop-lang/scoop-text/tree/main/src/scoop.text) 提供。生成端支持独立的页画布和可选的段落导出。接口、所有权和当前限制分别见[读写](review-io.md)、[视图](review-viewer.md)及[排版导出](review-layout.md)的静态审查。
+[工作区](../Cone.toml)包含七个库。PDFium 由 reader 静态链接，独立的签名和远程包提供 CMS 和网络适配。
 
 ## 两条路径在哪里相遇
 
-阅读端接收已经定型的页面。即使页面有嵌入字体，也不能从提取出的字符串重新塑形来猜测字形在纸上的位置。生成端接收宿主决定的页、画布操作和排版结果。两者通过文件字节、页单位、元数据和错误报告互通。读取对象持有输入副本或只读文件句柄，创建对象拥有一个一次性的输出事务，两者没有共同的可写 `Document` 接口。
+阅读端接收已经定型的页面。即使页面有嵌入字体，也不能从提取出的字符串重新塑形来猜测字形在纸上的位置。生成端接收宿主决定的页、画布操作和排版结果。两者通过文件字节、页单位、元数据和错误报告互通。读取对象持有输入副本、只读文件句柄或按块缓存的文档版本，创建对象拥有一个一次性的输出事务，两者没有共同的可写 `Document` 接口。
 
 ```text
-文件或字节 → reader → 像素块、文字、几何 → ui → 选择、复制、检索和语义
+文件、字节或 remote → reader → 像素块、文字、几何 → ui → 选择、复制、检索和语义
+可编辑副本 → reader.PdfEditor → 新修订 → signature → 带签名的副本
 
 页画布、图像、TextLayout → writer → 新 PDF → 可选的 reader 回读
 段落片段及分页 → scoop.pdf.layout → writer → 新 PDF
 ```
 
-例如把已有 PDF 的一页作为图片放进新文件，调用方要显式选择分辨率并绘制图像。这会丢失该页的文字层、链接和矢量结构。无损页面拼接、增量保存与批注写回需要独立的 PDF 对象操作能力，不能通过截图路径实现。
+例如把已有 PDF 的一页作为图片放进新文件，调用方要显式选择分辨率并绘制图像。这会丢失该页的文字层、链接和矢量结构。需要保留页面对象时，用 [PdfEditor](edit.md) 导入页、写回批注或增量保存。
 
 ## 包边界
 
 | Cone | 直接使用的领域依赖 | 负责 | 禁止依赖 |
 | --- | --- | --- | --- |
 | `scoop.pdf` | 基础值与异常 | `PdfPageSize`、`PdfMetadata`、`PdfException` 和稳定的错误分类 | PDFium、Skia、窗口、排版 |
-| `scoop.pdf.reader` | `scoop.pdf`、`scoop.text`、`scoop.charset`、`scoop.text.backend`、私有 PDFium C 桥 | 文档所有权、页信息、渲染、文字投影、查询、复制 | writer、UI、Skia 画布 |
+| `scoop.pdf.reader` | `scoop.pdf`、`scoop.text`、`scoop.charset`、`scoop.text.backend`、私有 PDFium C 桥 | 文档所有权、渲染、文字、导航、编辑、签名域与区间输入 | writer、UI、Skia 画布 |
+| `scoop.pdf.remote` | reader、原生目标的 `scoop.http.client` | HTTP 协议、版本快照、分段读取与完整下载 | 写入器、UI |
+| `scoop.pdf.signature` | reader、原生目标的 `scoop.crypto` | 分离式 CMS、签署和验签 | 写入器、UI |
 | `scoop.pdf.writer` | `scoop.pdf`、`scoop.graphics`、`scoop.graphics.text` | 新文档、页回调、内容绘制、SkPDF 输出 | reader、PDFium、UI |
 | `scoop.pdf.layout` | writer、`scoop.graphics`、`scoop.text`、`scoop.text.layout` 与其 Skia 适配器 | 已确认分页和片段、语义计划、精确字体和对象绘制 | reader、UI |
 | `scoop.pdf.ui` | `scoop.pdf`、reader、`scoop.text`、`scoop.graphics`、`scoop.graphics.text`、`scoop.ui`、实际使用的窗口与并发 API | 视图、调度、图像、选择和语义适配 | writer、原生 PDFium 头文件 |
@@ -35,7 +38,7 @@
 
 ## 与现有 Scoop 库的交界
 
-最初设计基线为 [scoop-ui 合并版本 20fc32d](https://github.com/scoop-lang/scoop-ui/commit/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc)、[scoop-ui-support v0.1.0](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.1.0) 和 `scoop-text@3db7c0e` 的设计稿。现在使用[排版实现](https://github.com/scoop-lang/scoop-text/tree/main/src)与 [PDFium v0.2.0 制品](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.2.0)。
+最初设计基线为 [scoop-ui 合并版本 20fc32d](https://github.com/scoop-lang/scoop-ui/commit/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc)、[scoop-ui-support v0.1.0](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.1.0) 和 `scoop-text@3db7c0e` 的设计稿。现在使用[排版实现](https://github.com/scoop-lang/scoop-text/tree/main/src)与 [版本锁](../scripts/pdfium.lock.json)指定的静态 PDFium SDK。
 
 | 可以直接使用的能力 | PDF 层补足的部分 |
 | --- | --- |
@@ -61,13 +64,13 @@
 
 ## 原生边界
 
-**读取。** 使用 PDFium 公开 C API。[锁定的动态库](../scripts/pdfium.lock.json)启用 AGG，关闭 PDFium 自带的 Skia、V8 和 XFA，逐版对照 [PDFium 构建选项](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/pdfium.gni)与[构建说明](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/README.md)。选择依据是已有页面渲染、字符几何和位置查询，同时可避免把第二套 Skia 带进同一个进程。联合调用已在本机验证，其他目标需分别确认。PDFium 的对象编辑接口不进入首版。
+**读取。** 默认使用 PDFium 公开 C API。静态 SDK 中的小型桥接层负责公开接口无法完成的文档级表单、页引用和签名字典操作，私有类型留在同一编译单元边界内。
 
 **写入。** 用现有固定版本的 [SkPDF](https://github.com/google/skia/blob/f326a1e25fc736704063922b9ce76b527b1c5efe/include/docs/SkPDFDocument.h) 和 [SkDocument](https://github.com/google/skia/blob/f326a1e25fc736704063922b9ce76b527b1c5efe/include/core/SkDocument.h)。writer 直接依赖 `scoop.graphics` 所提供的静态库。构建桥代码时只取对应版本和目标的配套头文件，参考 [UI 现有的头文件复用流程](https://github.com/scoop-lang/scoop-ui/blob/20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc/.github/scripts/graphics_headers.py)。消费工程的 sysroot 不保证自行提供 Skia 头文件。不得包装第二份 `libscoop_skia.a`，更不能把 PDFium 内部的 SkCanvas 指针交给 UI。
 
-**交付。** [scoop-ui-support](https://github.com/scoop-lang/scoop-ui-support/blob/v0.2.0/README.md) 独立发布 Skia 和 PDFium。v0.2.0 为 PDFium 提供 9 份独立归档 `pdfium-<target>.tar.xz`，单独固定源版本、构建参数、依赖、许可、ABI 和 SHA-256。reader 私有桥只公开不透明句柄、固定宽度标量、显式长度的缓冲区及释放函数。禁止导出 C++ 容器和后端对象布局。
+**交付。** 支持仓库从固定源码构建并隔离依赖，应用端不重复编译 PDFium。每个发布目标使用匹配的头文件、归档和许可。
 
-同时链接 reader、writer、UI 时检查 FreeType、ICU、zlib、JPEG 等同名符号来源。只关闭 PDFium 的 Skia 还不够。先验证原生依赖隔离、符号可见性和实际加载结果，当前采用显式路径动态加载和私有符号表。冲突未解的平台先不发布组合承诺。
+通过强制整库链接检查 Skia 与 PDFium 是否有重名实现，再在最终程序中同时绘制、导出、重开并提取文字。
 
 ## 暂不抽象的能力
 

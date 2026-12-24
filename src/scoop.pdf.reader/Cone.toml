@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.reader"
-version = "0.1.0"
+version = "0.1.1"
 kind = "library"
 description = "用 PDFium 读取页面、渲染瓦片、命中与提取跨页文字"
 categories = ["graphics", "text"]
@@ -16,7 +16,11 @@ documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.pdf
 readme = "README.md"
 supported-targets = [
     "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
     "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-ohos",
+    "wasm32-unknown-wasmgc",
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc-ucrt",
     "x86_64-unknown-linux-gnu",
@@ -27,8 +31,41 @@ supported-targets = [
 [[sources]]
 path = "src"
 
+[[sources]]
+path = "platform/native"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
 [[test.sources]]
 path = "tests"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[test.sources]]
+path = "tests/document.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/nav.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/projection.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/search.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/destinations.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/edit.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/reading_order.scoop"
+when = { env = "wasmgc" }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
@@ -45,11 +82,61 @@ path = "tests"
 
 [native]
 cxx = true
+include = [{ sysroot = "include" }]
 cxx_flags = ["-Wmost", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+
+[[native.sources]]
+path = "native/backend.cpp"
 
 [[native.sources]]
 path = "native/reader.cpp"
 
+[[native.sources]]
+path = "native/navigation.cpp"
+
+[[native.sources]]
+path = "native/signature.cpp"
+
+[[native.sources]]
+path = "native/range.cpp"
+
+[[native.sources]]
+path = "native/edit.cpp"
+
+[[native.sources]]
+path = "native/edit_pages.cpp"
+
+[[native.sources]]
+path = "native/edit_objects.cpp"
+
+[[native.sources]]
+path = "native/edit_annotations.cpp"
+
+[[native.sources]]
+path = "native/edit_forms.cpp"
+
 [[native.libraries]]
-name = "dl"
-when = {os = "linux"}
+name = "scoop_pdfium"
+kind = "static"
+
+[[native.libraries]]
+name = "CoreGraphics"
+kind = "framework"
+when = { os = ["darwin", "ios"] }
+
+[[native.libraries]]
+name = "CoreFoundation"
+kind = "framework"
+when = { os = ["darwin", "ios"] }
+
+[[native.libraries]]
+name = "advapi32"
+when = { os = "windows" }
+
+[[native.libraries]]
+name = "gdi32"
+when = { os = "windows" }
+
+[[native.libraries]]
+name = "user32"
+when = { os = "windows" }

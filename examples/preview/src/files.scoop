@@ -1,0 +1,173 @@
+package scoop.examples.preview
+
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.pdf.remote.*
+import scoop.text.*
+import scoop.platform.fs.Path
+import scoop.platform.system.OsString
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.window.*
+
+internal val pdfType: FileTypes get() = FileTypes.Extensions(["pdf"])
+
+internal fun Preview.chooseFile(title: String, types: FileTypes = pdfType, accept: (Path) -> Unit) {
+    if (locked) return
+    files
+        .openFile(
+            DialogTarget.Owner(scope.nativeWindow),
+            { result ->
+                when (result) {
+                    case Accepted(val file) -> accept(file)
+                    case Cancelled(_) -> panel?.focusPage()
+                    case Failed(val error) -> report("无法打开文件面板", error)
+                }
+            },
+            OpenFileOptions(title = Some(title), types = types)
+        )
+}
+
+internal fun Preview.destination(title: String, suggested: String, accept: (Path) -> Unit) {
+    if (locked) return
+    val directory = when (path) {
+        case Some(val file) -> file.parent
+        case None -> None
+    }
+    files
+        .saveFile(
+            DialogTarget.Owner(scope.nativeWindow),
+            { result ->
+                when (result) {
+                    case Accepted(val file) -> accept(file)
+                    case Cancelled(_) -> panel?.focusPage()
+                    case Failed(val error) -> report("无法打开保存面板", error)
+                }
+            },
+            SaveFileOptions(Some(title), directory, Some(OsString.fromString(suggested)), pdfType)
+        )
+}
+
+internal fun Preview.beforeReplacement(action: () -> Unit) {
+    if (locked) return
+    if (!dirty.value) {
+        action()
+        return
+    }
+    prompt
+        .show(
+            "保存修改吗？", name.value + " 有尚未写入磁盘的修改。", "保存",
+            secondary = "放弃修改", onSecondary = action
+        ) { _ -> save(false, action) }
+}
+
+internal fun Preview.browse() {
+    chooseFile("打开 PDF 文稿") { file -> beforeReplacement { openFile(file) } }
+}
+
+internal fun Preview.openGuide() {
+    beforeReplacement { openDocument("潮汐手记.pdf", None, { guideBytes() }) }
+}
+
+internal fun Preview.openFile(file: Path) {
+    openDocument(file.fileName?.display() ?: file.display(), Some(file), { readDocument(file) })
+}
+
+internal fun Preview.openDocument(title: String, origin: Path?, fetch: () -> Array<Byte>) {
+    perform(
+        "读取文稿",
+        { _ -> fetch() },
+        { bytes -> loadSource(title, origin, { options -> inspect(bytes, options) }) }
+    )
+}
+
+internal fun Preview.askRemote(stream: Boolean) {
+    if (locked) return
+    beforeReplacement {
+        val title = if (stream) "按需浏览远程 PDF" else "下载并打开远程 PDF"
+        val help = if (stream) "按需获取可见页面。在线浏览时只读。" else "完整下载到内存后可以编辑并另存。"
+        prompt
+            .show(
+                title,
+                help,
+                "打开",
+                Some("https://"),
+                check = { input ->
+                    if (isRemote(input.trim())) None else Some("请输入 HTTP 或 HTTPS 文稿地址")
+                }
+            ) { text -> openURL(text.trim(), stream) }
+    }
+}
+
+internal fun isRemote(url: String): Boolean = url.startsWith("https://") ||
+    url.startsWith("http://")
+
+internal fun Preview.openURL(url: String, stream: Boolean) {
+    if (stream) {
+        loadSource(
+            "在线文稿.pdf",
+            None,
+            { options -> inspectSource(None, options, remotePdfSource(url, options)) }
+        )
+    } else
+        openDocument("下载文稿.pdf", None, { downloadPdf(url) })
+}
+
+private fun Preview.loadSource(
+    title: String,
+    origin: Path?,
+    create: (PdfOpenOptions) -> Revision,
+    password: String? = None
+) {
+    perform(
+        "打开文稿",
+        { _ -> create(PdfOpenOptions(password)) },
+        { revision ->
+            history = if (revision.online) None else Some(History(revision))
+            path = origin
+            name.value = title
+            message.value = ""
+            display(revision)
+            scope.nativeWindow.setTitle(title + " — PDF 预览")
+        },
+        { error ->
+            if (error is PdfException && error.kind == PdfError.PasswordRequiredOrInvalid) {
+                val explanation = if (password == None) "请输入文稿密码。" else "密码不正确，请重试。"
+                prompt
+                    .show("解锁 " + title, explanation, "打开", Some(""), password = true) { key ->
+                        loadSource(title, origin, create, Some(key))
+                    }
+            } else
+                report("无法打开文稿", error)
+        }
+    )
+}
+
+internal fun Preview.save(asNew: Boolean = false, finished: () -> Unit = {}) {
+    if (locked || current.value?.online != Some(false)) return
+    val file = path
+    if (!asNew && file != None) {
+        persist(file!!, finished)
+        return
+    }
+    destination("另存 PDF 文稿", name.value) { chosen -> persist(chosen, finished) }
+}
+
+private fun Preview.persist(file: Path, finished: () -> Unit) {
+    val document = history ?: return
+    val bytes = document.current.bytes
+    val expected = if (Some(file) == path) Some(document.baseline) else None
+    perform(
+        "保存文稿",
+        { _ -> writeDocument(file, bytes, expected) },
+        { _ ->
+            document.markSaved()
+            path = Some(file)
+            dirty.value = false
+            name.value = file.fileName?.display() ?: file.display()
+            message.value = "已保存"
+            scope.nativeWindow.setTitle(name.value + " — PDF 预览")
+            finished()
+        }
+    )
+}

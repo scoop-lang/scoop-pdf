@@ -1,0 +1,38 @@
+package scoop.pdf.signature
+
+import scoop.compiler.includeBytes
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.test.*
+
+@Test
+private class SigningRanges {
+    @Test
+    fun preservesRevisionsAndExcludesOnlyTheContentsString() {
+        val input = includeBytes("original.pdf")
+        assertEquals(0L, pdfSignatureFields(input).size)
+        openPdf(input).use { doc -> assertFalse(doc.hasSignatures()) }
+        val marker = Array<Byte>(4L) { i -> (i + 10L).toByte() }
+        val request = preparePdfSignature(input, "审阅", 1024)
+        val signed = request.finish(marker)
+        openPdf(signed).use { doc -> assertTrue(doc.hasSignatures()) }
+        val fields = pdfSignatureFields(signed)
+        assertEquals(1L, fields.size)
+        assertTrue(fields[0L].coversDocument)
+        assertEquals("审阅", fields[0L].reason)
+        val payload = fields[0L].payload()!!
+        assertEquals(signed.size - 2050L, payload.size)
+        val staged = request.payload()
+        for (i in 0L..<payload.size)
+            assertEquals(staged[i], payload[i])
+        for (i in 0L..<input.size)
+            assertEquals(input[i], signed[i])
+        val second = signPdfWith(signed, capacity = 1024) { _ -> marker }
+        val revisions = pdfSignatureFields(second)
+        assertEquals(2L, revisions.size)
+        assertFalse(revisions[0L].coversDocument)
+        assertEquals(signed.size, revisions[0L].revisionBytes)
+        assertTrue(revisions[1L].coversDocument)
+        assertFailsWith<PdfException> { request.finish(Array<Byte>(1025L) { _ -> 0.toByte() }) }
+    }
+}

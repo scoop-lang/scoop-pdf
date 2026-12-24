@@ -2,7 +2,9 @@
 
 [← 视图与运行时](06-viewer.md) · [总览](../README.md) · [实施与发布 →](08-roadmap.md)
 
-## 当前源码的核验范围
+## 阅读、生成与视图的原始验收基线
+
+以下版本号和实验数据对应首次交付。后续新增的静态 SDK、远程阅读、编辑和签名见[静态复核](review-static.md)。[预览应用验收](preview.md)覆盖实际桌面操作。
 
 [公共值](../src/scoop.pdf/tests)、[阅读器](../src/scoop.pdf.reader/tests)、[写入器](../src/scoop.pdf.writer/tests)、[视图](../src/scoop.pdf.ui/tests)和[排版导出](../src/scoop.pdf.layout/tests)分别验证公开接口。下表将静态审查、可复跑的用例和仍需单独举证的目标分开。编号对应下方[验收矩阵](#matrix)。
 

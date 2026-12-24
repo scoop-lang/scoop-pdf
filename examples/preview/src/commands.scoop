@@ -1,0 +1,238 @@
+package scoop.examples.preview
+
+import scoop.icons.lucide.ellipsis
+import scoop.pdf.reader.*
+import scoop.pdf.ui.*
+import scoop.surface.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.window.*
+
+private fun shortcut(letter: String, shift: Boolean = false): ShortcutChord = ShortcutChord(
+    ShortcutKey.Logical(LogicalKey.Character(letter)),
+    ShortcutModifiers(primary = true, shift = shift)
+)
+
+private class Action(
+    val name: String,
+    val enabled: () -> Boolean,
+    val chord: ShortcutChord? = None,
+    val checked: () -> Boolean = { false },
+    val run: () -> Unit
+) {
+    val key = ViewKey.Text(name)
+    val label: String get() = (if (checked()) "✓   " else "") + name
+}
+
+private class Group(val title: String, val actions: Array<Action>)
+
+/** One command model drives native menus, the toolbar popup and cross-platform shortcuts. */
+internal class Commands(private val owner: Preview) {
+    private val open: () -> Boolean = { !owner.locked }
+    private val read: () -> Boolean = { owner.available }
+    private val edit: () -> Boolean = { owner.editable }
+    private val search: () -> Boolean = { owner.available && owner.reading.value.canSearch }
+    private val selected: () -> Boolean = { owner.editable && owner.reading.value.selected }
+    private val application = Group(
+        "PDF 预览",
+        [Action("退出 PDF 预览", open, Some(shortcut("q"))) { owner.requestClose() }]
+    )
+    private val files = Group(
+        "文件",
+        [
+            Action("打开 PDF…", open, Some(shortcut("o"))) { owner.browse() },
+            Action("下载并打开…", open) { owner.askRemote(false) },
+            Action("在线浏览…", open) { owner.askRemote(true) },
+            Action("打开《潮汐手记》", open) { owner.openGuide() },
+            Action("保存", edit, Some(shortcut("s"))) { owner.save() },
+            Action("另存为…", edit, Some(shortcut("s", true))) { owner.save(true) },
+            Action(
+                "后续修改采用增量保存",
+                { owner.editable && owner.current.value?.preserveRevisions == Some(false) },
+                checked = { owner.incremental.value }
+            ) {
+                owner.incremental.value = !owner.incremental.value
+                owner.message.value = if (owner.incremental.value)
+                    "后续修改将保留原文稿的字节前缀"
+                else
+                    "后续修改将重写文稿"
+            },
+            Action("关闭窗口", open, Some(shortcut("w"))) { owner.requestClose() }
+        ]
+    )
+    private val editing = Group(
+        "编辑",
+        [
+            Action(
+                "撤销修改", { owner.editable && owner.history?.canUndo == Some(true) },
+                Some(shortcut("z"))
+            ) { owner.travel(true) },
+            Action(
+                "重做修改", { owner.editable && owner.history?.canRedo == Some(true) },
+                Some(shortcut("z", true))
+            ) { owner.travel(false) },
+            Action("标记工具栏", edit, Some(shortcut("m", true)), { owner.editing.value }) {
+                owner.toggleMarkup()
+            },
+            Action("高亮所选文字", selected, Some(shortcut("h", true))) {
+                owner.markup(PdfAnnotationKind.Highlight)
+            },
+            Action("添加下划线", selected) { owner.markup(PdfAnnotationKind.Underline) },
+            Action("添加删除线", selected) { owner.markup(PdfAnnotationKind.StrikeOut) },
+            Action("添加波浪线", selected) { owner.markup(PdfAnnotationKind.Squiggly) },
+            Action("查找", search, Some(shortcut("f"))) { owner.searchFocus.requestFocus() },
+            Action("查找下一个", search, Some(shortcut("g"))) { owner.next() },
+            Action("查找上一个", search, Some(shortcut("g", true))) { owner.next(true) }
+        ]
+    )
+    private val viewing = Group(
+        "显示",
+        [
+            Action(
+                "单页显示",
+                read,
+                Some(shortcut("1")),
+                { owner.reading.value.mode == PdfViewMode.SinglePage }
+            ) { owner.panel?.toggleMode() },
+            Action("边栏", open, Some(shortcut("2")), { owner.sidebar.value }) {
+                owner.sidebar.value = !owner.sidebar.value
+            },
+            Action("放大", read, Some(shortcut("="))) { owner.panel?.scale(1.25) },
+            Action("缩小", read, Some(shortcut("-"))) { owner.panel?.scale(0.8) },
+            Action("实际大小", read, Some(shortcut("0"))) { owner.actualSize() },
+            Action("适合宽度", read, Some(shortcut("9"))) { owner.viewer?.fitWidth() },
+            Action("向右旋转视图", read, Some(shortcut("r"))) { owner.panel?.rotate() },
+            Action("前往页码…", read, Some(shortcut("j"))) {
+                owner.askPage("前往页码", "前往") { n -> owner.jump(n) }
+            },
+            Action(
+                "上一页",
+                { owner.available && owner.reading.value.page > 0L },
+                Some(shortcut("["))
+            ) { owner.jump(owner.reading.value.page - 1L) },
+            Action(
+                "下一页", {
+                    owner.available && owner.reading.value.page + 1L < owner.reading.value.count
+                },
+                Some(shortcut("]"))
+            ) { owner.jump(owner.reading.value.page + 1L) }
+        ]
+    )
+    private val pages = Group(
+        "整理页面",
+        [
+            Action("旋转当前页", edit) { owner.rotatePage() },
+            Action("插入空白页", edit) { owner.insertPage() },
+            Action("从 PDF 插入…", edit) { owner.importPages() },
+            Action("复制当前页", edit) { owner.duplicatePage() },
+            Action("移动当前页…", edit) { owner.movePage() },
+            Action("重新排列…", edit) { owner.arrangePages(false) },
+            Action("提取页面…", edit) { owner.arrangePages(true) },
+            Action("删除当前页…", { owner.editable && owner.reading.value.count > 1L }) {
+                owner.removePage()
+            }
+        ]
+    )
+    private val signatures = Group(
+        "数字签名",
+        [
+            Action("使用本地 PEM 签署…", edit) { owner.sign() },
+            Action("验证签名", edit) { owner.verifySignatures(None) },
+            Action("指定信任证书验证…", edit) { owner.verifyWithAnchor() }
+        ]
+    )
+    private val groups = [application, files, editing, viewing, pages, signatures]
+
+    fun mount() {
+        val bindings = ArrayList<ShortcutBinding>()
+        for (group in groups) {
+            for (action in group.actions) {
+                val chord = action.chord ?: continue
+                bindings.add(shortcutBinding(chord, action.run) { canExecute = action.enabled })
+            }
+        }
+        owner.scope.resource { ShortcutScope(owner.scope.input, bindings.toArray()) }
+    }
+
+    private fun native(group: Group): NativeMenuContent {
+        val isEdit = group === editing
+        return nativeMenu {
+            if (isEdit) {
+                role(ViewKey.Text("cut"), "剪切", MenuRole.Cut) { shortcut = Some(shortcut("x")) }
+                role(ViewKey.Text("copy"), "复制", MenuRole.Copy) { shortcut = Some(shortcut("c")) }
+                role(ViewKey.Text("paste"), "粘贴", MenuRole.Paste) { shortcut = Some(shortcut("v")) }
+                role(ViewKey.Text("all"), "全选", MenuRole.SelectAll) {
+                    shortcut = Some(shortcut("a"))
+                }
+                separator(ViewKey.Text("edit"))
+            }
+            for (a in group.actions) {
+                item(a.key, a.label, { _ -> a.run() }) {
+                    enabled = a.enabled()
+                    shortcut = a.chord
+                }
+            }
+        }
+    }
+
+    fun menuBar(): NativeMenuContent {
+        val model = this
+        return nativeMenu {
+            for (group in model.groups)
+                submenu(ViewKey.Text(group.title), group.title, model.native(group))
+        }
+    }
+
+    private fun popup(group: Group): MenuContent {
+        val owner = this.owner
+        return menu {
+            for (a in group.actions) {
+                item(a.key, a.label, { owner.pendingMenu = Some(a.run) }) {
+                    enabled = a.enabled()
+                    shortcut = a.chord
+                }
+            }
+        }
+    }
+
+    fun moreMenu(): View {
+        val owner = this.owner
+        val model = this
+        val actions = menu {
+            for (a in model.files.actions) {
+                item(a.key, a.label, { owner.pendingMenu = Some(a.run) }) {
+                    enabled = a.enabled()
+                    shortcut = a.chord
+                }
+            }
+            separator(ViewKey.Text("tools"))
+            for (group in [model.pages, model.editing, model.viewing, model.signatures])
+                submenu(ViewKey.Text(group.title), group.title, model.popup(group))
+        }
+        return dropdownMenu(owner.menuOpen.binding(), actions) {
+            trigger(
+                icon(ellipsis) {
+                    size = 19.0
+                    color = Some(ink)
+                    strokeWidth = 2.0
+                }
+            ) {
+                variant = ButtonVariant.Ghost
+                size = ButtonSize.IconSm
+                style = controlStyle(iconOnly = true)
+                semantics = ComponentSemantics(name = Some("更多操作"))
+            }
+            width = 248.0
+            alignment = OverlayAlignment.End
+            focus { restoreFocus = false }
+            onClosed = { _ ->
+                val pending = owner.pendingMenu
+                owner.pendingMenu = None
+                when (pending) {
+                    case Some(val invoke) -> invoke()
+                    case None -> owner.panel?.focusPage()
+                }
+            }
+        }
+    }
+}

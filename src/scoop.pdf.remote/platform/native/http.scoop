@@ -1,0 +1,150 @@
+package scoop.pdf.remote
+
+import scoop.asyncio.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.http.*
+import scoop.http.client.*
+import scoop.time.Duration
+import scoop.url.Url
+
+private fun HttpResponse.singleField(name: String): Array<Byte>? {
+    val values = fields.findAll(name.toByteArray())
+    if (values.size > 1L) unavailable("duplicate HTTP response header " + name)
+    if (values.size == 0L) return None
+    return Some(values[0L].value)
+}
+
+private fun HttpResponse.validateEncoding() {
+    val encoding = parseHttpTokenFields(fields, "content-encoding")
+    for (coding in encoding) {
+        if (coding != "identity") unavailable("encoded PDF response")
+    }
+}
+
+private suspend fun HttpResponse.readReply(
+    offset: Long,
+    count: Long,
+    limit: Long
+): PdfRangeReply {
+    validateEncoding()
+    val declared = parseHttpContentLength(fields)
+    if (status == 200u) {
+        if (singleField("content-range")?.size != None) unavailable("unexpected Content-Range")
+        if ((declared ?: 0L) > limit) throw PdfException(PdfError.LimitExceeded, "PDF input limit")
+        val bytes = body.bytes(limit)
+        if ((declared ?: bytes.size) != bytes.size) unavailable("truncated remote PDF")
+        return PdfRangeReply.Complete(bytes)
+    }
+    if (status != 206u || count <= 0L) unavailable("unexpected HTTP status for PDF")
+    val raw = singleField("content-range") ?: unavailable("missing PDF byte range")
+    val content = HttpContentRange.parseOrNone(raw) ?: unavailable("invalid PDF byte range")
+    val range = content.range ?: unavailable("unsatisfied PDF byte range")
+    val size = content.completeLength ?: unavailable("unknown PDF length")
+    val expected = if (count > size - offset) size - offset else count
+    if (expected <=
+        0L ||
+        expected >
+        limit ||
+        range.first !=
+        offset ||
+        range.last !=
+        offset +
+        expected -
+        1L ||
+        (declared ?: expected) !=
+        expected
+    )
+        unavailable("invalid HTTP range response")
+    val tag = when (singleField("etag")) {
+        case None -> None
+
+        case Some(val value) -> {
+            val parsed = HttpEntityTag.parseOrNone(value)
+            if (parsed?.isWeak ?: true) None else Some(String.fromUtf8(value))
+        }
+    }
+    val bytes = body.bytes(expected)
+    if (bytes.size != expected) unavailable("truncated HTTP range")
+    return PdfRangeReply.Partial(offset, size, tag, bytes)
+}
+
+/** Synchronous adapter for a document owner thread. Redirects may resolve on the
+ * probe only. Pin the final URL together with the validator for subsequent reads. */
+private class HttpTransport(private var url: Url, private var pinned: Boolean = false) :
+    PdfTransport {
+    fun endpoint(): Url = url
+
+    public override fun fetch(
+        offset: Long,
+        count: Long,
+        validator: String?,
+        limit: Long
+    ): PdfRangeReply {
+        url.httpOrigin()
+        val allowRedirects = !pinned
+        val request = httpRequest(url) {
+            fields {
+                set("Accept-Encoding", "identity")
+                if (count > 0L)
+                    set(
+                        "Range",
+                        "bytes=" + offset.toString() + "-" + (offset + count - 1L).toString()
+                    )
+                when (validator) {
+                    case Some(val value) -> set("If-Match", value)
+                    case None -> Unit
+                }
+            }
+            options {
+                timeouts {
+                    total = Some(Duration.seconds(60L))
+                    readIdle = Some(Duration.seconds(15L))
+                }
+                redirects { enabled = allowRedirects }
+            }
+        }
+        val owner = this
+        return eventLoop()
+            .run {
+                withHttpClient { client ->
+                    client
+                        .withResponse(request) { response ->
+                            if (owner.pinned && response.redirectHistory.size > 0L)
+                                unavailable("redirect during PDF byte range")
+                            val result = response.readReply(offset, count, limit)
+                            owner.url = response.url
+                            owner.pinned = true
+                            result
+                        }
+                }
+            }
+    }
+
+    public override fun close() {}
+}
+
+public fun openRemotePdf(
+    url: String,
+    options: PdfOpenOptions = PdfOpenOptions(),
+    blockSize: Int = 65536
+): PdfDocument = openRemotePdf(HttpTransport(Url.parse(url)), options, blockSize)
+
+public fun downloadPdf(url: String, maximum: Long = 134217728L): Array<Byte> = downloadPdf(
+    HttpTransport(Url.parse(url)),
+    maximum
+)
+
+/** Bind page, thumbnail and search workers to the same immutable first response.
+ * The URL after redirect resolution and the strong ETag apply to every later read.
+ * The factory may be used on different threads. Never share an open PdfDocument. */
+public fun remotePdfSource(
+    url: String,
+    options: PdfOpenOptions = PdfOpenOptions(),
+    blockSize: Int = 65536
+): () -> PdfDocument {
+    val transport = HttpTransport(Url.parse(url))
+    val prefix = transport.use { t -> probe(t, options, blockSize) }
+    val endpoint = transport.endpoint()
+    return { prefix.open(HttpTransport(endpoint, true), options) }
+}

@@ -6,7 +6,7 @@ import scoop.text.TextIndex
 
 // Split a logical row only with parallel, separated baselines. Missing origins,
 // combining marks and uncertain cross-line advances never produce new characters.
-private fun separated(first: PdfCharacter, second: PdfCharacter): Boolean {
+internal fun separated(first: PdfCharacter, second: PdfCharacter): Boolean {
     val a = first.quad ?: return false
     val b = second.quad ?: return false
     val p = first.origin ?: return false
@@ -27,7 +27,8 @@ internal fun projectLines(
     index: TextIndex,
     logical: Array<PdfTextLine>,
     records: Array<PdfCharacter>,
-    cancellation: PdfCancellation?
+    cancellation: PdfCancellation?,
+    vertical: Boolean = false
 ): Array<PdfTextLine> {
     val result = ArrayList<PdfTextLine>()
     var i = 0L
@@ -40,7 +41,13 @@ internal fun projectLines(
             val c = records[i]
             i += 1L
             if (c.start >= line.visibleEnd || !index.isGrapheme(c.start)) continue
-            if (previous != None && c.start > previous!!.start && separated(previous!!, c)) {
+            if (!vertical &&
+                previous !=
+                None &&
+                c.start >
+                previous!!.start &&
+                separated(previous!!, c)
+            ) {
                 result.add(PdfTextLine(start, c.start, c.start, direction))
                 start = c.start
                 direction = PdfDirection.Unknown

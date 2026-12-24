@@ -1,0 +1,144 @@
+package scoop.examples.preview
+
+import scoop.compiler.includeBytes
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.platform.fs.*
+
+/** The UI keeps immutable snapshots. Only the reader that created a position can use it. */
+internal class Revision(
+    private val data: Array<Byte>?,
+    val options: PdfOpenOptions,
+    val count: Long,
+    val outline: Array<PdfBookmark>,
+    val preserveRevisions: Boolean,
+    private val create: () -> PdfDocument
+) {
+    val online: Boolean
+        get() = when (data) {
+            case None -> true
+            case Some(_) -> false
+        }
+    fun open(): PdfDocument {
+        val document = create()
+        if (document.pageCount != count) {
+            document.close()
+            throw IllegalStateException(Some("远端文稿已更改，请重新打开"))
+        }
+        return document
+    }
+    val bytes: Array<Byte> get() = data ?: throw IllegalStateException(Some("请下载后编辑这份文稿"))
+}
+
+internal fun guideBytes(): Array<Byte> = includeBytes("guide.pdf")
+
+internal fun inspect(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()): Revision =
+    inspectSource(Some(bytes), options) { openPdf(bytes, options) }
+
+internal fun inspectSource(
+    data: Array<Byte>?,
+    options: PdfOpenOptions,
+    create: () -> PdfDocument
+): Revision = create()
+    .use { document ->
+        if (document.pageCount == 0L) throw IllegalArgumentException(Some("这份 PDF 没有可显示的页面"))
+        document.pageInfo(0L)
+        // Bookmarks and document metadata require the complete remote file.
+        val outline: Array<PdfBookmark> = when (data) {
+            case None -> []
+            case Some(_) -> document.bookmarks()
+        }
+        val preserveRevisions = when (data) {
+            case None -> false
+            case Some(_) ->
+                try {
+                    document.hasSignatures()
+                } catch (_: PdfException) {
+                    // A damaged or unsupported field tree is not evidence of an unsigned file.
+                    // Keep the original revision or fail the edit without replacing it.
+                    true
+                }
+        }
+        Revision(data, options, document.pageCount, outline, preserveRevisions, create)
+    }
+
+internal fun readDocument(file: Path): Array<Byte> {
+    if (file.metadata().size > PdfReadLimits().maxInputBytes)
+        throw IllegalArgumentException(Some("文件过大，超过读取限制"))
+    return file.readAllBytes()
+}
+
+private fun sameBytes(a: Array<Byte>, b: Array<Byte>): Boolean {
+    if (a.size != b.size) return false
+    for (i in 0L..<a.size) {
+        if (a[i] != b[i]) return false
+    }
+    return true
+}
+
+/** The temporary file lives alongside the destination, including for a relative input path. */
+internal fun writeDocument(path: Path, bytes: Array<Byte>, expected: Array<Byte>? = None) {
+    val parent = path.parent ?: Path.fromString(".")
+    val tmp = createTempFile(Some(parent), ".scoop-preview-")
+    var committed = false
+    try {
+        tmp.writeAllBytes(bytes)
+        when (expected) {
+            case Some(val original) -> {
+                if (!sameBytes(original, readDocument(path)))
+                    throw IllegalStateException(Some("磁盘中的原件已改变，请另存为新文件"))
+            }
+
+            case None -> Unit
+        }
+        tmp.moveTo(path, replaceExisting = true)
+        committed = true
+    } finally {
+        if (!committed) tmp.delete()
+    }
+}
+
+/** The saved revision stays pinned even when undo history is trimmed. */
+internal class History(initial: Revision) {
+    private val revisions = ArrayList<Revision>()
+    private var cursor = 0L
+    private var bytes = initial.bytes.size
+    private var saved = initial
+    init {
+        revisions.add(initial)
+    }
+    val current: Revision get() = revisions[cursor]
+    val baseline: Array<Byte> get() = saved.bytes
+    val dirty: Boolean get() = saved !== current
+    val canUndo: Boolean get() = cursor > 0L
+    val canRedo: Boolean get() = cursor + 1L < revisions.size
+
+    fun markSaved() {
+        saved = current
+    }
+    fun undo(): Revision {
+        if (!canUndo) throw IllegalStateException(Some("没有可撤销的修改"))
+        cursor -= 1L
+        return current
+    }
+    fun redo(): Revision {
+        if (!canRedo) throw IllegalStateException(Some("没有可重做的修改"))
+        cursor += 1L
+        return current
+    }
+    fun commit(next: Revision) {
+        while (canRedo)
+            remove(revisions.size - 1L)
+        revisions.add(next)
+        bytes += next.bytes.size
+        cursor += 1L
+        while (cursor > 1L && (cursor > 16L || bytes > 100663296L)) {
+            remove(0L)
+            cursor -= 1L
+        }
+    }
+    private fun remove(index: Long) {
+        bytes -= revisions[index].bytes.size
+        revisions.removeAt(index)
+    }
+}

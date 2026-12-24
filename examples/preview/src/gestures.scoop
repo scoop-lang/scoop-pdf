@@ -1,0 +1,221 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.reader.*
+import scoop.pdf.ui.*
+import scoop.surface.*
+import scoop.ui.*
+import scoop.window.*
+
+/** Coordinates remain relative to the displayed page until the native reader maps them to user space. */
+internal enum Tool {
+    Select, Ink, Note, Text, Box, Circle, Inspect, Form, Image, Object
+}
+
+internal val Tool.hint: String
+    get() = when (this) {
+        case Select -> "拖移选择文字，单击文档内链接跳转"
+        case Ink -> "在页面上按住鼠标书写"
+        case Note -> "单击页面添加便笺"
+        case Text -> "单击文字基线的起点"
+        case Box -> "拖出一个矩形"
+        case Circle -> "拖出一个椭圆"
+        case Inspect -> "单击已有标记以查看、修改或删除"
+        case Form -> "单击表单字段填写或切换选项"
+        case Image -> "拖出插图区域，然后选择图像文件"
+        case Object -> "单击页面对象编辑，或拖移以移动对象"
+    }
+
+private class Stroke(val tool: Tool, val page: PdfPagePlacement, val origin: Point) {
+    val samples = ArrayList<PdfPoint>()
+    var moved = false
+    init {
+        samples.add(page.pagePoint(origin))
+    }
+
+    fun accept(p: Point): Boolean {
+        val local = page.pagePoint(p)
+        if (local.x <
+            0.0 ||
+            local.x >
+            page.size.width ||
+            local.y <
+            0.0 ||
+            local.y >
+            page.size.height
+        )
+            return false
+        if (abs(origin.x - p.x) + abs(origin.y - p.y) > 3.0) moved = true
+        if (tool != Tool.Ink && samples.size > 1L) samples.removeAt(1L)
+        if (samples[samples.size - 1L] != local && samples.size < 100000L) samples.add(local)
+        return true
+    }
+    fun valid(places: Array<PdfPagePlacement>): Boolean {
+        for (p in places)
+            if (p.pageIndex ==
+                page.pageIndex &&
+                p.bounds ==
+                page.bounds &&
+                p.turn ==
+                page.turn &&
+                p.size ==
+                page.size &&
+                p.zoom ==
+                page.zoom
+            )
+                return true
+        return false
+    }
+}
+
+/** The selection controller owns its entire pointer route. Only explicit tools add a second target. */
+internal class PageGestures(private val owner: Preview, private val scope: ComponentScope) {
+    private var accepted: Array<PdfPagePlacement> = []
+    private var clip = Rect(0.0, 0.0, 0.0, 0.0)
+    private var stroke: Stroke? = None
+    val area = scope.createArea(focusable = true) { ctx, event -> handle(ctx, event, false) }
+    private val overlay = scope.createArea { ctx, event -> handle(ctx, event, true) }
+
+    init {
+        scope
+            .resource {
+                overlay
+                    .scope
+                    .addDefaultAction { ctx, event ->
+                        when (event) {
+                            case Pointer(InputPointerEvent.Wheel(_, _, _, _)) -> {
+                                cancel()
+                                ctx
+                                    .consumeScroll(36.0) { delta ->
+                                        val used = owner
+                                            .viewer
+                                            ?.scrollBy(Point(-delta.x, -delta.y)) ?:
+                                            Point(0.0, 0.0)
+                                        Point(-used.x, -used.y)
+                                    }
+                            }
+
+                            else -> Unit
+                        }
+                    }
+            }
+    }
+
+    fun cancel() {
+        when (stroke) {
+            case Some(_) -> {
+                stroke = None
+                scope.requestFrame()
+            }
+
+            case None -> Unit
+        }
+    }
+
+    fun commit(places: Array<PdfPagePlacement>, viewport: Rect = Rect(0.0, 0.0, 0.0, 0.0)) {
+        clip = viewport
+        accepted = places
+        val active = stroke ?: return
+        if (!active.valid(places)) cancel()
+    }
+
+    private fun handle(ctx: RoutedEventContext, event: InputEvent, toolRoute: Boolean) {
+        when (event) {
+            case Pointer(InputPointerEvent.Cancelled(_, _)) -> cancel()
+
+            case FocusChanged(false) -> {
+                if (!toolRoute) cancel()
+            }
+
+            else -> Unit
+        }
+        if (ctx.phase != RoutedPhase.Target || !owner.available) return
+        val tool = owner.tool.value
+        if (toolRoute != (tool != Tool.Select)) return
+        when (event) {
+            case Pointer(
+                InputPointerEvent.Button(
+                    val pointer,
+                    MouseButton.Left,
+                    ElementState.Pressed,
+                    val clicks
+                )
+            ) -> {
+                cancel()
+                if (!toolRoute && (clicks != 1 || pointer.state.modifiers.shift)) return
+                val start = ctx.localPosition ?: return
+                if (!clip.contains(start)) return
+                for (place in accepted) {
+                    if (place.bounds.contains(start)) {
+                        stroke = Some(Stroke(tool, place, start))
+                        if (toolRoute) ctx.consume()
+                        return
+                    }
+                }
+            }
+
+            case Pointer(InputPointerEvent.Moved(_)) -> {
+                val active = stroke ?: return
+                val next = ctx.localPosition
+                if (next == None || !active.accept(next!!))
+                    cancel()
+                else if (toolRoute) scope.requestFrame() else if (active.moved) cancel()
+            }
+
+            case Pointer(
+                InputPointerEvent.Button(_, MouseButton.Left, ElementState.Released, _)
+            ) -> {
+                val active = stroke ?: return
+                cancel()
+                val end = ctx.localPosition ?: return
+                if (active.tool != tool || !active.valid(accepted) || !active.accept(end)) return
+                val page = active.page.pageIndex
+                if (toolRoute) {
+                    ctx.consume()
+                    owner.applyTool(tool, page, active.samples.toArray(), active.moved)
+                } else if (!active.moved) owner.linkAt(page, active.samples[0L])
+            }
+
+            else -> Unit
+        }
+    }
+
+    fun present(context: SceneContext, bounds: Rect) {
+        if (owner.tool.value == Tool.Select) return
+        context.place(overlay, bounds)
+        val active = stroke ?: return
+        if (active.samples.size < 2L) return
+        val points = Array<Point>(active.samples.size) { i ->
+            active.page.viewPoint(active.samples[i])
+        }
+        val tool = active.tool
+        val paint = Paint(
+            Color(0.88, 0.2, 0.2),
+            PaintingStyle.Stroke,
+            2.0 * active.page.zoom,
+            cap = StrokeCap.Round
+        )
+        context
+            .draw { draw ->
+                val canvas = draw.canvas
+                if (tool == Tool.Ink || tool == Tool.Object) {
+                    for (i in 1L..<points.size)
+                        canvas.drawLine(points[i - 1L], points[i], paint)
+                } else if (tool == Tool.Circle || tool == Tool.Box || tool == Tool.Image) {
+                    val from = points[0L]
+                    val to = points[1L]
+                    val rect = Rect(
+                        min(from.x, to.x),
+                        min(from.y, to.y),
+                        abs(from.x - to.x),
+                        abs(from.y - to.y)
+                    )
+                    if (tool == Tool.Circle)
+                        canvas.drawOval(rect, paint)
+                    else
+                        canvas.drawRect(rect, paint)
+                }
+            }
+    }
+}

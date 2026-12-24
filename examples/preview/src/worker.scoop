@@ -1,0 +1,132 @@
+package scoop.examples.preview
+
+import scoop.math.*
+import scoop.pdf.reader.*
+import scoop.platform.concurrent.ConditionVariable
+import scoop.platform.concurrent.Mutex
+import scoop.platform.concurrent.Thread
+import scoop.ui.ComponentScope
+
+/** Only the job thread may open, use or close this native reader. */
+internal class SideReader : Closeable {
+    private var source: Revision? = None
+    private var reader: PdfDocument? = None
+
+    fun forRevision(revision: Revision): PdfDocument {
+        when (source) {
+            case Some(val previous) -> if (previous === revision) return reader!!
+            case None -> Unit
+        }
+        close()
+        val document = revision.open()
+        reader = Some(document)
+        source = Some(revision)
+        return document
+    }
+    fun thumbnail(
+        revision: Revision,
+        page: Long,
+        turn: PdfTurn,
+        token: PdfCancellation
+    ): PdfRaster {
+        val document = forRevision(revision)
+        val size = document.pageInfo(page).size
+        val factor = 304.0 / max(size.width, size.height)
+        return document
+            .render(
+                page,
+                PdfRenderRequest(factor, turn, annotations = true, cancellation = Some(token))
+            )
+    }
+    public override fun close() {
+        source = None
+        val document = reader
+        reader = None
+        document?.close()
+    }
+}
+
+private class Job(val token: PdfCancellation?, val run: (SideReader) -> Unit)
+
+/** Files and edits run before speculative thumbnails. A row cancels its own work on unmount. */
+internal class Jobs(private val mount: ComponentScope) : Closeable {
+    private val proxy = mount.application.proxy()
+    private val lock = Mutex()
+    private val available = ConditionVariable(lock)
+    private val pending = ArrayList<Job>()
+    private var stopping = false
+    private val thread = Thread.start { run() }
+
+    fun <T> enqueue(
+        work: (SideReader) -> T,
+        success: (T) -> Unit,
+        failure: (Throwable) -> Unit,
+        token: PdfCancellation? = None
+    ) {
+        val job = Job(token) { reader ->
+            try {
+                val result = work(reader)
+                deliver(token) { success(result) }
+            } catch (error: Throwable) {
+                deliver(token) { failure(error) }
+            }
+        }
+        lock
+            .withLock {
+                if (stopping) throw IllegalStateException(Some("任务队列已关闭"))
+                pending.add(job)
+                available.signal()
+            }
+    }
+    private fun deliver(token: PdfCancellation?, callback: () -> Unit) {
+        proxy
+            .post { _ ->
+                if (mount.isMounted && !(token?.isCancelled ?: false)) mount.dispatch(callback)
+            }
+    }
+    private fun take(): Job? = lock
+        .withLock {
+            while (!stopping && pending.size == 0L)
+                available.await()
+            if (stopping) return@withLock None
+            var first = 0L
+            for (i in 0L..<pending.size) {
+                when (pending[i].token) {
+                    case Some(_) -> Unit
+
+                    case None -> {
+                        first = i
+                        break
+                    }
+                }
+            }
+            val job = pending[first]
+            pending.removeAt(first)
+            return@withLock Some(job)
+        }
+    private fun run() {
+        val reader = SideReader()
+        try {
+            while (true) {
+                val job = take() ?: break
+                if (!(job.token?.isCancelled ?: false)) job.run(reader)
+            }
+        } finally {
+            reader.close()
+        }
+    }
+    public override fun close() {
+        lock
+            .withLock {
+                stopping = true
+                pending.clear()
+                available.signal()
+            }
+        try {
+            thread.dispose()
+        } finally {
+            available.dispose()
+            lock.dispose()
+        }
+    }
+}

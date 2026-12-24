@@ -1,0 +1,507 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+public enum PdfObjectKind {
+    Text, Path, Image, Form, Shading, Unknown
+}
+
+/** Unpremultiplied sRGB channels in 0..255. */
+@CLayout
+public struct PdfInkColor(val red: Int, val green: Int, val blue: Int, val alpha: Int = 255)
+
+/** Maps (x,y) to (a*x+c*y+e,b*x+d*y+f). */
+@CLayout
+public struct PdfObjectMatrix(
+    val a: Double = 1.0,
+    val b: Double = 0.0,
+    val c: Double = 0.0,
+    val d: Double = 1.0,
+    val e: Double = 0.0,
+    val f: Double = 0.0
+)
+
+public enum PdfPathCommand {
+    Move(PdfPoint), Line(PdfPoint), Cubic(PdfPoint, PdfPoint, PdfPoint), Close
+}
+
+public struct PdfPathStyle(
+    val fill: PdfInkColor? = None,
+    val stroke: PdfInkColor? = Some(PdfInkColor(0, 0, 0)),
+    val width: Double = 1.0,
+    val evenOdd: Boolean = false
+)
+
+/** Straight-alpha BGRA8 pixels, rows in top-to-bottom order. */
+public struct PdfEditImage(
+    val width: Int,
+    val height: Int,
+    val pixels: Array<Byte>,
+    val rowBytes: Long = width.toLong() * 4L
+)
+
+/** Independent snapshot of a top-level content stream object, in paint order. */
+public struct PdfPageObject(
+    val index: Long,
+    val kind: PdfObjectKind,
+    val box: PdfBox?,
+    val text: String?,
+    val matrix: PdfObjectMatrix?,
+    val fontSize: Double,
+    val fill: PdfInkColor?,
+    val stroke: PdfInkColor?,
+    val strokeWidth: Double,
+    val evenOdd: Boolean,
+    val path: Array<PdfPathCommand>,
+    val imageWidth: Int,
+    val imageHeight: Int
+)
+
+@CLayout
+internal struct EditPoint(val x: Double, val y: Double)
+
+@CLayout
+internal struct EditPathStep(val p1: EditPoint, val p2: EditPoint, val p3: EditPoint, val kind: Int)
+
+@CLayout
+internal struct EditObject(
+    val box: PdfBox,
+    val matrix: PdfObjectMatrix,
+    val text: EditSpan,
+    val path: EditSpan,
+    val fill: PdfInkColor,
+    val stroke: PdfInkColor,
+    val fontSize: Double,
+    val strokeWidth: Double,
+    val kind: Int,
+    val hasBox: Int,
+    val hasMatrix: Int,
+    val width: Int,
+    val height: Int,
+    val fillMode: Int,
+    val stroked: Int
+)
+
+@Extern(name = "scoop_pdf_edit_objects")
+private fun editObjects(doc: Ptr<Unit>, page: Int): Long
+
+@Extern(name = "scoop_pdf_edit_object")
+private fun editObject(doc: Ptr<Unit>, index: Long): EditObject
+
+@Extern(name = "scoop_pdf_edit_path_step")
+private fun editPathStep(doc: Ptr<Unit>, index: Long): EditPathStep
+
+@Extern(name = "scoop_pdf_edit_remove_object")
+private fun editRemoveObject(doc: Ptr<Unit>, page: Int, index: Int): Long
+
+@Extern(name = "scoop_pdf_edit_transform")
+private fun editTransform(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    matrix: PdfObjectMatrix,
+    absolute: Boolean
+): Long
+
+@Extern(name = "scoop_pdf_edit_paint")
+private fun editPaint(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    color: PdfInkColor,
+    stroke: Boolean
+): Long
+
+@Extern(name = "scoop_pdf_edit_text")
+private fun editText(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    value: Ptr<Byte>,
+    units: Long,
+    x: Double,
+    y: Double,
+    size: Double,
+    color: PdfInkColor,
+    font: Ptr<Byte>,
+    length: Long
+): Long
+
+@Extern(name = "scoop_pdf_edit_image")
+private fun editImage(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    box: PdfBox,
+    width: Int,
+    height: Int,
+    stride: Int,
+    data: Ptr<Byte>,
+    size: Long
+): Long
+
+@Extern(name = "scoop_pdf_edit_image_data")
+private fun editImageData(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    decoded: Boolean,
+    max: Long
+): Long
+
+@Extern(name = "scoop_pdf_edit_path")
+private fun editPath(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    steps: Ptr<EditPathStep>,
+    count: Long,
+    fill: PdfInkColor,
+    stroke: PdfInkColor,
+    width: Double,
+    fillMode: Int
+): Long
+
+internal fun PdfInkColor.validate() {
+    if (red <
+        0 ||
+        red >
+        255 ||
+        green <
+        0 ||
+        green >
+        255 ||
+        blue <
+        0 ||
+        blue >
+        255 ||
+        alpha <
+        0 ||
+        alpha >
+        255
+    )
+        invalid("invalid PDF color")
+}
+
+internal fun PdfInkColor.optional(): PdfInkColor? = if (alpha < 0) None else Some(this)
+
+internal fun Double.editScalar(): Boolean = isFinite() && toFloat().isFinite()
+
+internal fun PdfPoint.editPoint(): EditPoint {
+    if (!x.editScalar() || !y.editScalar()) invalid("invalid PDF point")
+    return EditPoint(x, y)
+}
+
+internal fun EditPoint.point(): PdfPoint = PdfPoint(x, y)
+
+internal fun PdfBox.checkEditBox() {
+    if (!valid() ||
+        !left.editScalar() ||
+        !right.editScalar() ||
+        !top.editScalar() ||
+        !bottom.editScalar() ||
+        left.toFloat() >=
+        right.toFloat() ||
+        top.toFloat() <=
+        bottom.toFloat() ||
+        !(right - left).editScalar() ||
+        !(top - bottom).editScalar()
+    )
+        invalid("invalid PDF edit rectangle")
+}
+
+private fun objectKind(kind: Int): PdfObjectKind = when (kind) {
+    case 1 -> PdfObjectKind.Text
+    case 2 -> PdfObjectKind.Path
+    case 3 -> PdfObjectKind.Image
+    case 4 -> PdfObjectKind.Shading
+    case 5 -> PdfObjectKind.Form
+    else -> PdfObjectKind.Unknown
+}
+
+private fun PdfEditor.readStep(index: Long): PdfPathCommand {
+    @Unsafe {
+        val step = editPathStep(handle(), index)
+        return when (step.kind) {
+            case 0 -> PdfPathCommand.Line(step.p1.point())
+            case 1 -> PdfPathCommand.Cubic(step.p1.point(), step.p2.point(), step.p3.point())
+            case 2 -> PdfPathCommand.Move(step.p1.point())
+            else -> PdfPathCommand.Close
+        }
+    }
+}
+
+private fun PdfEditor.readObject(index: Long): PdfPageObject {
+    @Unsafe {
+        val obj = editObject(handle(), index)
+        val kind = objectKind(obj.kind)
+        val path = Array<PdfPathCommand>(obj.path.count) { i -> readStep(obj.path.offset + i) }
+        val fill = if (kind == PdfObjectKind.Path && obj.fillMode == 0)
+            None
+        else
+            obj.fill.optional()
+        val stroke = if (kind == PdfObjectKind.Path && obj.stroked == 0)
+            None
+        else
+            obj.stroke.optional()
+        return PdfPageObject(
+            index, kind, if (obj.hasBox != 0) Some(obj.box) else None,
+            if (kind == PdfObjectKind.Text) Some(text(obj.text)) else None,
+            if (obj.hasMatrix != 0) Some(obj.matrix) else None, obj.fontSize, fill, stroke,
+            obj.strokeWidth, obj.fillMode == 1, path, obj.width, obj.height
+        )
+    }
+}
+
+public fun PdfEditor.objects(page: Long): Array<PdfPageObject> {
+    val at = pageIndex(page)
+    allowed(permissions.extract, "read PDF page content")
+    @Unsafe {
+        val count = editResult(editObjects(handle(), at), "read PDF page objects", Some(page))
+        return Array<PdfPageObject>(count) { i -> readObject(i) }
+    }
+}
+
+private fun PdfEditor.modifyPage(page: Long): Int {
+    val at = pageIndex(page)
+    allowed(permissions.modify, "edit PDF content")
+    return at
+}
+
+public fun PdfEditor.removeObject(page: Long, index: Long) {
+    @Unsafe {
+        editResult(
+            editRemoveObject(handle(), modifyPage(page), editIndex(index)),
+            "remove PDF object", Some(page)
+        )
+    }
+}
+
+private fun PdfEditor.applyMatrix(page: Long, index: Long, m: PdfObjectMatrix, absolute: Boolean) {
+    val determinant = m.a.toFloat() * m.d.toFloat() - m.b.toFloat() * m.c.toFloat()
+    if (!determinant.isFinite() || determinant == 0.0f || !m.e.editScalar() || !m.f.editScalar())
+        invalid("invalid PDF object matrix")
+    @Unsafe {
+        editResult(
+            editTransform(handle(), modifyPage(page), editIndex(index), m, absolute),
+            "transform PDF object", Some(page)
+        )
+    }
+}
+
+/** Compose a transform in page user space with the existing object transform. */
+public fun PdfEditor.transformObject(page: Long, index: Long, matrix: PdfObjectMatrix) {
+    applyMatrix(page, index, matrix, false)
+}
+
+public fun PdfEditor.setObjectMatrix(page: Long, index: Long, matrix: PdfObjectMatrix) {
+    applyMatrix(page, index, matrix, true)
+}
+
+public fun PdfEditor.setObjectColor(
+    page: Long,
+    index: Long,
+    color: PdfInkColor,
+    stroke: Boolean = false
+) {
+    color.validate()
+    @Unsafe {
+        editResult(
+            editPaint(handle(), modifyPage(page), editIndex(index), color, stroke),
+            "recolor PDF object", Some(page)
+        )
+    }
+}
+
+private fun PdfEditor.writeText(
+    page: Long,
+    index: Int,
+    point: PdfPoint,
+    value: String,
+    size: Double,
+    color: PdfInkColor,
+    font: Array<Byte>?
+): Long {
+    val at = modifyPage(page)
+    if (value == "") invalid("empty PDF text object")
+    val bytes = wide(value)
+    val program = when (font) {
+        case Some(val supplied) -> {
+            if (supplied.size == 0L) invalid("empty PDF font")
+            supplied
+        }
+
+        case None -> Array<Byte>(0L) { _ -> 0.toByte() }
+    }
+    checkLimits(program.size <= limits.maxInputBytes, "PDF font exceeds limit")
+    @Unsafe {
+        val result = program
+            .withDataPointer { data, length ->
+                @Unsafe {
+                    return@withDataPointer bytes
+                        .withDataPointer { content, n ->
+                            @Unsafe {
+                                return@withDataPointer editText(
+                                    handle(), at, index, content, n / 2L - 1L,
+                                    point.x, point.y, size, color, data, length
+                                )
+                            }
+                        }
+                }
+            }
+        return editResult(result, "write PDF text object", Some(page))
+    }
+}
+
+/** Position is the baseline origin. Supply a TrueType font for text outside Helvetica. */
+public fun PdfEditor.addText(
+    page: Long,
+    point: PdfPoint,
+    text: String,
+    size: Double,
+    color: PdfInkColor = PdfInkColor(0, 0, 0),
+    font: Array<Byte>? = None
+): Long {
+    point.editPoint()
+    color.validate()
+    if (!size.editScalar() || size.toFloat() <= 0.0f) invalid("invalid PDF font size")
+    return writeText(page, -1, point, text, size, color, font)
+}
+
+/** Reuse the original font by default. A subset font may require a replacement font. */
+public fun PdfEditor.replaceText(
+    page: Long,
+    index: Long,
+    text: String,
+    font: Array<Byte>? = None
+) {
+    writeText(page, editIndex(index), PdfPoint(0.0, 0.0), text, 0.0, PdfInkColor(0, 0, 0), font)
+}
+
+private fun PdfEditor.writeImage(page: Long, index: Int, box: PdfBox, image: PdfEditImage): Long {
+    val at = modifyPage(page)
+    val w = image.width
+    val h = image.height
+    val stride = image.rowBytes
+    if (w <=
+        0 ||
+        h <=
+        0 ||
+        stride <
+        w.toLong() *
+        4L ||
+        stride >
+        2147483647L ||
+        image.pixels.size !=
+        stride *
+        h.toLong()
+    )
+        invalid("invalid PDF image buffer")
+    checkLimits(
+        w.toLong() * h.toLong() <= limits.maxPixels && image.pixels.size <= limits.maxBitmapBytes,
+        "PDF image exceeds limit"
+    )
+    @Unsafe {
+        val result = image
+            .pixels
+            .withDataPointer { data, n ->
+                @Unsafe {
+                    return@withDataPointer editImage(
+                        handle(), at, index, box, w, h, stride.toInt(), data, n
+                    )
+                }
+            }
+        return editResult(result, "write PDF image", Some(page))
+    }
+}
+
+public fun PdfEditor.addImage(page: Long, box: PdfBox, image: PdfEditImage): Long {
+    box.checkEditBox()
+    return writeImage(page, -1, box, image)
+}
+
+public fun PdfEditor.replaceImage(page: Long, index: Long, image: PdfEditImage) {
+    writeImage(page, editIndex(index), PdfBox(0.0, 0.0, 1.0, 1.0), image)
+}
+
+/** Image stream bytes. Decoding applies PDF filters only, without page placement or masks. */
+public fun PdfEditor.imageData(page: Long, index: Long, decoded: Boolean = false): Array<Byte> {
+    allowed(permissions.extract, "extract PDF image")
+    @Unsafe {
+        val n = editImageData(
+            handle(),
+            pageIndex(page),
+            editIndex(index),
+            decoded,
+            limits.maxBitmapBytes
+        )
+        return output(editResult(n, "read PDF image stream", Some(page)))
+    }
+}
+
+private fun PdfPathCommand.toStep(): EditPathStep {
+    val p = EditPoint(0.0, 0.0)
+    return when (this) {
+        case Line(val end) -> EditPathStep(end.editPoint(), p, p, 0)
+        case Cubic(val a, val b, val c) ->
+            EditPathStep(a.editPoint(), b.editPoint(), c.editPoint(), 1)
+        case Move(val start) -> EditPathStep(start.editPoint(), p, p, 2)
+        case Close -> EditPathStep(p, p, p, 3)
+    }
+}
+
+private fun PdfEditor.writePath(
+    page: Long,
+    index: Int,
+    commands: Array<PdfPathCommand>,
+    style: PdfPathStyle
+): Long {
+    val at = modifyPage(page)
+    checkLimits(commands.size <= maxItemsPerPage, "too many PDF path commands")
+    if (commands.size < 2L || (style.fill == None && style.stroke == None))
+        invalid("empty PDF path")
+    val steps = Array<EditPathStep>(commands.size) { i -> commands[i].toStep() }
+    if (steps[0L].kind != 2) invalid("PDF path must begin with a move")
+    var segments = 0L
+    var draws = false
+    for (step in steps) {
+        if (step.kind == 0 || step.kind == 1) draws = true
+        segments += if (step.kind == 1) 3L else 1L
+    }
+    if (!draws) invalid("PDF path needs a line or a curve")
+    checkLimits(segments <= maxItemsPerPage, "too many PDF path points")
+    val absent = PdfInkColor(0, 0, 0, -1)
+    val fill = style.fill ?: absent
+    val stroke = style.stroke ?: absent
+    if (style.fill != None) fill.validate()
+    if (style.stroke != None) stroke.validate()
+    if (!style.width.editScalar() || style.width < 0.0) invalid("invalid PDF stroke width")
+    val mode = if (style.fill == None) 0 else if (style.evenOdd) 1 else 2
+    @Unsafe {
+        val result = steps
+            .withDataPointer { data, n ->
+                @Unsafe {
+                    return@withDataPointer editPath(
+                        handle(), at, index, data, n, fill, stroke, style.width, mode
+                    )
+                }
+            }
+        return editResult(result, "write PDF path", Some(page))
+    }
+}
+
+public fun PdfEditor.addPath(
+    page: Long,
+    commands: Array<PdfPathCommand>,
+    style: PdfPathStyle = PdfPathStyle()
+): Long = writePath(page, -1, commands, style)
+
+/** Replaces the geometry and style in object-local coordinates, preserving its matrix. */
+public fun PdfEditor.replacePath(
+    page: Long,
+    index: Long,
+    commands: Array<PdfPathCommand>,
+    style: PdfPathStyle = PdfPathStyle()
+) {
+    writePath(page, editIndex(index), commands, style)
+}

@@ -1,0 +1,164 @@
+package scoop.pdf.reader
+
+public enum PdfFieldKind {
+    Text, CheckBox, RadioButton, ComboBox, ListBox, Signature, PushButton, Unknown
+}
+
+/** Widget index identifies a specific control. Radio controls in the same group share a name. */
+public struct PdfFormField(
+    val index: Long,
+    val kind: PdfFieldKind,
+    val box: PdfBox,
+    val name: String,
+    val value: String,
+    val checked: Boolean,
+    val exportValue: String,
+    val options: Array<String>,
+    val selected: Array<Int>,
+    val readOnly: Boolean,
+    val required: Boolean,
+    val multiline: Boolean,
+    val password: Boolean,
+    val editableCombo: Boolean,
+    val multiSelect: Boolean,
+    val flags: Int
+)
+
+@CLayout
+internal struct EditField(
+    val box: PdfBox,
+    val name: EditSpan,
+    val value: EditSpan,
+    val options: EditSpan,
+    val exportValue: EditSpan,
+    val index: Int,
+    val kind: Int,
+    val flags: Int,
+    val checked: Int
+)
+
+@CLayout
+internal struct EditChoice(val label: EditSpan, val selected: Int)
+
+@Extern(name = "scoop_pdf_edit_fields")
+private fun editFields(doc: Ptr<Unit>, page: Int): Long
+
+@Extern(name = "scoop_pdf_edit_field")
+private fun editField(doc: Ptr<Unit>, index: Long): EditField
+
+@Extern(name = "scoop_pdf_edit_choice")
+private fun editChoice(doc: Ptr<Unit>, index: Long): EditChoice
+
+@Extern(name = "scoop_pdf_edit_fill")
+private fun editFill(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    text: Ptr<Byte>,
+    length: Long
+): Long
+
+@Extern(name = "scoop_pdf_edit_check")
+private fun editCheck(doc: Ptr<Unit>, page: Int, index: Int, checked: Boolean): Long
+
+@Extern(name = "scoop_pdf_edit_select")
+private fun editSelect(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    indices: Ptr<Int>,
+    count: Long
+): Long
+
+private fun fieldKind(kind: Int): PdfFieldKind = when (kind) {
+    case 1 -> PdfFieldKind.PushButton
+    case 2 -> PdfFieldKind.CheckBox
+    case 3 -> PdfFieldKind.RadioButton
+    case 4 -> PdfFieldKind.ComboBox
+    case 5 -> PdfFieldKind.ListBox
+    case 6 -> PdfFieldKind.Text
+    case 7 -> PdfFieldKind.Signature
+    else -> PdfFieldKind.Unknown
+}
+
+private fun PdfEditor.readField(at: Long): PdfFormField {
+    @Unsafe {
+        val field = editField(handle(), at)
+        val selected = ArrayList<Int>()
+        val labels = ArrayList<String>()
+        var i = 0L
+        while (i < field.options.count) {
+            val option = editChoice(handle(), field.options.offset + i)
+            labels.add(text(option.label))
+            if (option.selected != 0) selected.add(i.toInt())
+            i += 1L
+        }
+        val flags = field.flags
+        val kind = fieldKind(field.kind)
+        return PdfFormField(
+            field.index.toLong(), kind, field.box, text(field.name), text(field.value),
+            field.checked != 0, text(field.exportValue), labels.toArray(), selected.toArray(),
+            (flags and 1) != 0, (flags and 2) != 0,
+            kind == PdfFieldKind.Text && (flags and 4096) != 0,
+            kind == PdfFieldKind.Text && (flags and 8192) != 0,
+            kind == PdfFieldKind.ComboBox && (flags and 262144) != 0,
+            kind == PdfFieldKind.ListBox && (flags and 2097152) != 0, flags
+        )
+    }
+}
+
+public fun PdfEditor.fields(page: Long): Array<PdfFormField> {
+    @Unsafe {
+        val count = editResult(editFields(handle(), pageIndex(page)), "read PDF fields", Some(page))
+        return Array<PdfFormField>(count) { i -> readField(i) }
+    }
+}
+
+/** Set a text field or an editable combo box. Reject clipped values. */
+public fun PdfEditor.setFieldText(page: Long, index: Long, value: String) {
+    val at = pageIndex(page)
+    allowed(permissions.fill, "fill PDF field")
+    val bytes = wide(value)
+    @Unsafe {
+        val result = bytes
+            .withDataPointer { data, n ->
+                @Unsafe {
+                    return@withDataPointer editFill(
+                        handle(),
+                        at,
+                        editIndex(index),
+                        data,
+                        n / 2L - 1L
+                    )
+                }
+            }
+        editResult(result, "set PDF field text", Some(page))
+    }
+}
+
+/** A radio button is unselected by checking another control in its group. */
+public fun PdfEditor.setFieldChecked(page: Long, index: Long, checked: Boolean) {
+    val at = pageIndex(page)
+    allowed(permissions.fill, "fill PDF field")
+    @Unsafe {
+        editResult(
+            editCheck(handle(), at, editIndex(index), checked),
+            "set PDF button state", Some(page)
+        )
+    }
+}
+
+/** Replace the entire selection using zero-based option indices, independent of display labels. */
+public fun PdfEditor.selectOptions(page: Long, index: Long, indices: Array<Int>) {
+    val at = pageIndex(page)
+    allowed(permissions.fill, "fill PDF field")
+    @Unsafe {
+        val result = indices
+            .withDataPointer { data, count ->
+                @Unsafe {
+                    return@withDataPointer editSelect(handle(), at, editIndex(index), data, count)
+                }
+            }
+        editResult(result, "select PDF options", Some(page))
+    }
+}

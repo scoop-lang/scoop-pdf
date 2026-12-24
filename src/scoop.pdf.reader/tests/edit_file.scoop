@@ -1,0 +1,36 @@
+package scoop.pdf.reader
+
+import scoop.compiler.includeBytes
+import scoop.pdf.*
+import scoop.platform.fs.*
+import scoop.test.*
+
+@Test
+private class EditFileTests {
+    @Test
+    fun replaceFromPrivateSnapshot() {
+        val file = createTempFile()
+        try {
+            val source = includeBytes("edit-fields.pdf")
+            file.writeAllBytes(source)
+            editPdfFile(file)
+                .use { e ->
+                    e.setFieldText(0L, 0L, "Saved")
+                    file.writeAllBytes([])
+                    e.saveFile(file, PdfSaveMode.Incremental)
+                }
+            val result = file.readAllBytes()
+            assertTrue(result.size > source.size)
+            for (i in 0L..<source.size) {
+                assertEquals(source[i], result[i])
+            }
+            editPdfFile(file).use { e -> assertEquals("Saved", e.fields(0L)[0L].value) }
+            val options = PdfEditOptions(maxOutputBytes = 1L)
+            editPdfFile(file, options)
+                .use { e -> assertFailsWith<PdfException> { e.saveFile(file) } }
+            assertEquals(result.size, file.readAllBytes().size)
+        } finally {
+            file.delete()
+        }
+    }
+}

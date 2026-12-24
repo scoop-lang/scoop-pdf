@@ -26,28 +26,35 @@ jobs:
           python3 .github/scripts/workspace.py tags >> "$GITHUB_OUTPUT"
 
   test:
-    name: Test ${{ matrix.target }}
+    name: Test ${{ matrix.target }} (${{ matrix.suite }})
     needs: plan
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-26.04
+            suite: libraries
             target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-26.04-arm
+            suite: libraries
+            target: aarch64-unknown-linux-gnu
+          - runner: ubuntu-26.04
+            suite: libraries
+            target: wasm32-unknown-wasmgc
           - runner: windows-2025
+            suite: libraries
             target: x86_64-pc-windows-msvc-ucrt
+          - runner: ubuntu-26.04
+            suite: desktop
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-26.04-arm
+            suite: desktop
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
         with:
           path: project
-          persist-credentials: false
-      - uses: actions/checkout@v7
-        with:
-          repository: scoop-lang/scoop-ui
-          ref: 20fc32d0308aa1712f0c02f1ba4d0209e999c3f1f49632b0663537511a7a9ddc
-          sparse-checkout: .github/scripts
-          path: ui
           persist-credentials: false
       - uses: actions/setup-python@v7
         with:
@@ -55,19 +62,26 @@ jobs:
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
         with:
           version: ${{ needs.plan.outputs.version }}
+          target: ${{ matrix.target == 'wasm32-unknown-wasmgc' && matrix.target || '' }}
+      - if: matrix.target == 'wasm32-unknown-wasmgc'
+        uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - if: matrix.target == 'wasm32-unknown-wasmgc'
+        uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: amd64
-      - if: runner.os == 'Linux'
+      - if: runner.os == 'Linux' && matrix.target != 'wasm32-unknown-wasmgc'
         name: Install desktop link dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends zstd libharfbuzz-dev pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev xvfb xauth dbus-x11 libegl-mesa0 libgl1-mesa-dri libgl1 fonts-dejavu-core
+          sudo apt-get install -y --no-install-recommends zstd libharfbuzz-dev pkg-config libgtk-4-dev libadwaita-1-dev libdbusmenu-glib-dev libegl-dev libgles-dev libfontconfig-dev libfreetype-dev libx11-dev libxkbcommon-dev xvfb xauth dbus-x11 libegl-mesa0 libgl1-mesa-dri libgl1 fonts-dejavu-core fonts-noto-cjk
           python -m pip install --only-binary=":all:" pymupdf==1.28.0
       - name: Build and test against this checkout
         working-directory: project
-        run: python .github/scripts/workspace.py test --target ${{ matrix.target }} --ui ../ui
+        run: python .github/scripts/workspace.py test --target ${{ matrix.target }} --suite ${{ matrix.suite }}
 
   candidate:
     needs: plan

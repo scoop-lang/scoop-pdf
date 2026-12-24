@@ -4,9 +4,9 @@
 
 ## 运行方式
 
-[下载脚本](../scripts/prepare_pdfium.py)按[锁定摘要](../scripts/pdfium.lock.json)从 `scoop-ui-support v0.2.0` 获取独立的 PDFium 162.0.8230.0。使用支持的 64 位桌面目标，库位于可执行文件旁，或在首次打开前以 `SCOOP_PDFIUM_LIBRARY` 指定绝对路径。Windows 使用盘符绝对路径，Linux 同目录查找依赖 `/proc/self/exe`，macOS 读取可执行文件路径。动态加载失败不会自动搜索当前工作目录。
+[准备脚本](../scripts/prepare_pdfium.py)校验版本锁、目标 ABI、静态链接方式、功能和许可。reader 的目标包携带静态归档，应用可直接使用。远程文档通过 PDFium 可用性接口读取稀疏缓存。
 
-首次加载时完整解析用到的符号，再初始化全进程唯一的后端。一个文档独占一份内存副本或一个只读文件句柄。每次页查询、文字提取、渲染结束就关闭短期子句柄。字符采集按 256 条一批填入两块交替使用的缓存，Scoop 在原生锁外构造快照。重复关闭在原线程有效，跨线程执行原生操作或关闭会抛出异常。关闭最后一个文档不会卸载后端，进程退出时再做全局清理。
+首次使用时初始化全进程唯一的后端。一个文档独占一份内存副本、一个只读文件句柄或一个区间缓存。每次页查询、文字提取、渲染结束就关闭短期子句柄。字符采集按 256 条一批填入两块交替使用的缓存，Scoop 在原生锁外构造快照。重复关闭在原线程有效，跨线程执行原生操作或关闭会抛出异常。关闭最后一个文档不会卸载后端，进程退出时再做全局清理。
 
 ## 入口
 
@@ -50,9 +50,10 @@ openPdf(bytes).use { doc ->
 
 ## 输入、权限与限额
 
-`PdfOpenOptions` 包含 `password: String? = None`、`limits: PdfReadLimits = PdfReadLimits()`、`permissions: PdfPermissions? = None` 和 `cancellation: PdfCancellation? = None`。密码只用于正常打开，按锁定版 API 约定转换，拒绝嵌入 NUL。不得保存到日志、缓存键、错误消息或最近文档记录中。后端不能区分原因时统一报告 `PasswordRequiredOrInvalid`，用户提供另一个密码后重新打开。
+`PdfOpenOptions` 包含 `password: String? = None`、`limits: PdfReadLimits = PdfReadLimits()`、`permissions: PdfPermissions? = None`、`cancellation: PdfCancellation? = None`、`readingOrder` 与 `textVisibility`。后两项见[阅读顺序](reading-order.md)。密码只用于正常打开，按锁定版 API 约定转换，拒绝嵌入 NUL。不得保存到日志、缓存键、错误消息或最近文档记录中。后端不能区分原因时统一报告 `PasswordRequiredOrInvalid`，用户提供另一个密码后重新打开。
 
-- `openPdf` 复制整份输入。`openPdfFile` 使用 `FPDF_LoadCustomDocument` 和文档持有的文件句柄。文件长度同时受 `maxInputBytes` 和后端 `unsigned long` 偏移宽度限制。每次读取先检查剩余长度，越界或短读会锁存输入错误，后续操作也拒绝交付结果。关闭文档后才释放输入。远程区间读取需另行设计缓存、超时和一致性，PDFium 的同步回调中禁止发起网络请求。
+- `openPdf` 复制整份输入。`openPdfFile` 使用 `FPDF_LoadCustomDocument` 和文档持有的文件句柄。文件长度同时受 `maxInputBytes` 和后端 `unsigned long` 偏移宽度限制。每次读取先检查剩余长度，越界或短读会锁存输入错误，后续操作也拒绝交付结果。关闭文档后才释放输入。
+- `openPdfRange` 按块缓存，PDFium 的同步回调只检查可用性或读取已交付的片段。超时、响应长度、强 ETag 与版本一致性由[远程包](../src/scoop.pdf.remote/README.md)处理。
 - `PdfPermissions` 分开描述 `extractText`、`copy`、`accessibility` 和 `print`。实现调用 `FPDF_GetDocPermissions` 获取当前打开身份的权限，再与宿主策略取交集。复制要求同时允许提取。没有独立打印入口或仅无障碍文字读取通道。区分 [FPDF_GetDocPermissions 与 FPDF_GetDocUserPermissions](https://pdfium.googlesource.com/pdfium/+/2be387ab2df44893ceeafda0a692c20c48bad941/public/fpdfview.h) 的语义。权限不明时不启用对应操作，不从位图或其他后端补读。
 - `textPage` 返回原文，只在允许提取时开放。`copy` 要求同时允许 `extractText` 和 `copy`。`textPage` 已交付可读取的字符串，宿主若要求禁止复制时连应用代码也拿不到正文，须同时禁止提取。首版 UI 在不允许提取时只显示页面，不通过搜索、调试或语义节点泄露正文。仅允许辅助访问的专用通道需要单独设计、测试后启用。已交给调用方的明文字节不能通过关闭对象收回。
 - `PdfReadLimits` 包括 `maxInputBytes / maxPages / maxBitmapBytes / maxPixels / maxCharsPerPage / maxTextBytesPerPage / maxCopyBytes`。默认依次取 128 MiB、10 万页、64 MiB、1600 万像素、100 万个原生字符记录、16 MiB、8 MiB。所有限额必须为正，回归用例采用较低配置复现超限。平台可更保守，报告实际生效值。宿主缓存预算单独计算。
