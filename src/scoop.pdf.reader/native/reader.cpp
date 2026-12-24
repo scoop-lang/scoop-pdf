@@ -4,6 +4,9 @@
 #include <cstdio>
 #include <memory>
 #include <new>
+#if defined(_WIN32)
+#include <share.h>
+#endif
 
 namespace {
 struct Document {
@@ -100,7 +103,8 @@ std::FILE* openFile(const char* path) {
     if (n <= 0) return nullptr;
     std::wstring wide(static_cast<size_t>(n), 0);
     if (!MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, path, -1, &wide[0], n)) return nullptr;
-    return _wfopen(wide.c_str(), L"rb");
+    // Keep the descriptor read-only without denying other handles access.
+    return _wfsopen(wide.c_str(), L"rb", _SH_DENYNO);
 #else
     return std::fopen(path, "rb");
 #endif

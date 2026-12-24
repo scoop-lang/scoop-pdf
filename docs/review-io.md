@@ -6,6 +6,7 @@
 
 - [公共值](../src/scoop.pdf/src/model.scoop)只依赖核心库。`PdfPageSize.validate` 拒绝非正和非有限尺寸，原生侧缩窄为 Float 前还需检查范围。`PdfMetadata` 保留 None 与空串的区别。PDFium 的 Info 查询在缺字段和空值时都可能返回一个终止符，reader 将两者读成 None。`PdfException` 保存操作、分类和可选页号及后端码，原始绘制异常向上传播。
 - P01、P02 的[打开与关闭](../src/scoop.pdf.reader/src/document.scoop)有两条输入路径，共用权限、页数、取消和失败回收。内存输入由桥复制。文件输入在[原生桥](../src/scoop.pdf.reader/native/reader.cpp)内持有文件与随机读回调。先比较剩余字节，拒绝越界或短读，文档关闭后才关闭文件。调用者需保证读取期间文件内容稳定。读取上限还受 PDFium 的 unsigned long 文件偏移限制。
+- Windows 把 UTF-8 路径严格转换为宽字符，使用 [`_wfsopen`](https://learn.microsoft.com/en-us/cpp/c-runtime-library/reference/fsopen-wfsopen?view=msvc-170) 以二进制只读方式打开文件。`_SH_DENYNO` 保留其他句柄的访问权限，不给阅读器写权限。打开失败仍返回输入错误。读取过程中如文件被外部截断，短读会使后续操作持续报错。
 - P02 的[运行时](../src/scoop.pdf.reader/native/backend.h)仅从配置的绝对文件名或可执行文件旁加载。符号表完整后才初始化。所有 PDFium 调用跨文档串行，Scoop 只在创建线程访问原生文档。复核发现旧文字桥在锁内分配并遍历整页记录，取消要等整页扫描结束。现改为两块各 256 项的相邻记录缓存，锁只覆盖补读，取消与异常均经 finally 释放文字页和页面。单次 PDFium 调用自身仍不可抢占。关闭文档不回收已经交付的明文。
 - P01、P09 的权限取当前文件权限与宿主策略交集。复制另查 copy。已通过 textPage 交给宿主的文字无法回收，限制程序本身取得文字时必须关闭 extractText。复核发现原逻辑先创建页内切片再判断复制上限，现改为先检查字节区间再分配，跨页分隔符也消耗预算。
 
