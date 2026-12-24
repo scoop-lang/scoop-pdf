@@ -1,0 +1,117 @@
+package scoop.office.ofd
+
+import scoop.collections.ArrayList
+import scoop.graphics.*
+import scoop.graphics.text.*
+import scoop.pdf.writer.PdfPageWriter
+import scoop.text.toLongOrNone
+import scoop.xml.XmlElement
+
+/** OFD encodes repeat runs as "g count value". Consume at most one step per scalar,
+ * never allocating a buffer proportional to a declared repetition count. */
+private class Advances(data: String) {
+    private val terms = tokens(data)
+    private var index = 0L
+    private var remaining = 0L
+    private var distance = 0.0
+    val explicit: Boolean get() = terms.size > 0L
+
+    fun next(fallback: Double): Double {
+        if (remaining == 0L) {
+            if (index >= terms.size) return fallback
+            if (terms[index] == "g") {
+                if (index + 2L >= terms.size) throw UnsupportedGraphic("incomplete text spacing")
+                remaining = terms[index + 1L].toLongOrNone() ?: 0L
+                if (remaining <= 0L) throw UnsupportedGraphic("invalid text spacing count")
+                index += 2L
+            } else
+                remaining = 1L
+            distance = number(terms[index]) ?: throw UnsupportedGraphic("invalid text spacing")
+            index += 1L
+        }
+        remaining -= 1L
+        return distance
+    }
+}
+
+private fun fontNames(options: OfdOptions, resources: Resources, id: String): Array<String> {
+    val names = ArrayList<String>()
+    val primary = resources.face(id) ?: ""
+    if (primary != "") names.add(primary)
+    for (fallback in options.fallbackFamilies)
+        names.add(fallback)
+    return names.toArray()
+}
+
+/** Keep OFD baseline positions in mm, but shape at a normal PDF font size in points. */
+private class TextPen(
+    private val page: PdfPageWriter,
+    private val fonts: FontCollection,
+    private val style: TextStyle,
+    private val scale: Double
+) {
+    private var x = 0.0
+    private var y = 0.0
+
+    private fun paint(value: String): Double = Paragraph(fonts, value, style)
+        .use { paragraph ->
+            paragraph
+                .layoutUnwrapped()
+                .use { layout ->
+                    page
+                        .transformed { canvas ->
+                            canvas.translate(x, y)
+                            canvas.scale(scale / pointsPerMm, 1.0 / pointsPerMm)
+                            page.drawText(layout, Point(0.0, -layout.alphabeticBaseline))
+                        }
+                    layout.maxIntrinsicWidth * scale / pointsPerMm
+                }
+        }
+
+    fun place(code: XmlElement) {
+        x = code.scalar("X", x)
+        y = code.scalar("Y", y)
+        val text = code.textContent
+        if (text == "") return
+        val dx = Advances(code.attribute("DeltaX") ?: "")
+        val dy = Advances(code.attribute("DeltaY") ?: "")
+        // Preserve normal shaping for runs with no explicit placement.
+        if (!dx.explicit && !dy.explicit) {
+            x += paint(text)
+            return
+        }
+        for (ch in text) {
+            val width = paint(ch.toString())
+            x += dx.next(if (dy.explicit && !dx.explicit) 0.0 else width)
+            y += dy.next(0.0)
+        }
+    }
+}
+
+internal fun drawText(
+    document: DocumentRenderer,
+    resources: Resources,
+    page: PdfPageWriter,
+    node: XmlElement,
+    appearance: Style
+) {
+    val fill = node.flag("Fill", true)
+    if (!fill && !node.flag("Stroke", false)) return
+    val ink = if (fill) appearance.fill else appearance.stroke
+    val size = node.scalar("Size", 3.5)
+    val horizontal = node.scalar("HScale", 1.0)
+    if (size <= 0.0 || horizontal <= 0.0) throw UnsupportedGraphic("invalid text size")
+    val faceNames = fontNames(document.options, resources, node.attribute("Font") ?: "")
+    val weightValue = node.scalar("Weight", 400.0).toInt()
+    val style = textStyle {
+        families = faceNames
+        fontSize = size * pointsPerMm
+        color = ink.withAlpha(ink.alpha * node.opacity())
+        weight = if (weightValue >= 1 && weightValue <= 1000) weightValue else 400
+        slant = if (node.flag("Italic", false)) FontSlant.Italic else FontSlant.Upright
+    }
+    val pen = TextPen(page, document.fonts, style, horizontal)
+    for (part in node.elements()) {
+        if (part.localName == "TextCode") pen.place(part)
+    }
+}

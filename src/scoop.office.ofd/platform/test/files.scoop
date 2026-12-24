@@ -1,0 +1,28 @@
+package scoop.office.ofd
+
+import scoop.platform.fs.*
+import scoop.pdf.reader.openPdf
+import scoop.test.*
+
+@Test
+private class FileTests {
+    @Test
+    fun inputAndOutputPaths() {
+        val source = createTempFile()
+        val output = createTempFile()
+        try {
+            source.writeAllBytes(sampleOfd())
+            output.writeText("previous")
+            val document = openOfd(source)
+            assertFailsWith<Exception> { document.writePdfFile(output, replaceExisting = false) }
+            assertEquals("previous", output.readText())
+            val summary = document.writePdfFile(output)
+            val data = output.readAllBytes()
+            assertEquals(summary.byteCount, data.size)
+            openPdf(data).use { pdf -> assertEquals(2L, pdf.pageCount) }
+        } finally {
+            source.delete()
+            output.delete()
+        }
+    }
+}

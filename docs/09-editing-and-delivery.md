@@ -24,7 +24,7 @@
 
 ## 支持的目标
 
-六个有平台清单的包与 `scoop.ui` 使用相同的 11 个目标。纯值包 `scoop.pdf` 无平台限制。[发布计划](../.github/scripts/workspace.py)核对每份清单和[SDK 锁](../scripts/pdfium.lock.json)的集合相等。
+声明平台清单的包均与 `scoop.ui` 使用相同的 11 个目标。纯值包 `scoop.pdf` 无平台限制。[发布计划](../.github/scripts/workspace.py)核对每份清单和[SDK 锁](../scripts/pdfium.lock.json)的集合相等。
 
 | 平台 | 目标 | 运行时边界 |
 | --- | --- | --- |

@@ -1,0 +1,54 @@
+package scoop.office.ofd
+
+import scoop.flatMap
+import scoop.orElse
+import scoop.collections.HashMap
+import scoop.text.*
+import scoop.xml.XmlElement
+
+/** Resource IDs are local to a document. Page declarations shadow the common set. */
+internal class Resources(private val parent: Resources? = None) {
+    private val faces = HashMap<String, String>()
+    private val media = HashMap<String, String>()
+    private val parameters = HashMap<String, XmlElement>()
+
+    fun face(id: String): String? = faces[id].orElse { parent.flatMap { it.face(id) } }
+    fun image(id: String): String? = media[id].orElse { parent.flatMap { it.image(id) } }
+    fun parameter(id: String): XmlElement? = parameters[id]
+        .orElse { parent.flatMap { it.parameter(id) } }
+
+    fun load(context: DocumentRenderer, path: String) {
+        val root = context.parts.xml(path, context.options) ?: return
+        // Resource names are relative to BaseLoc, itself relative to this XML.
+        val base = (root.attribute("BaseLoc") ?: "").trim()
+        val folder = if (base == "")
+            directory(path)
+        else if (base.startsWith('/')) base + "/" else directory(path) + base + "/"
+        for (group in root.elements()) {
+            for (resource in group.elements()) {
+                val id = resource.attribute("ID") ?: continue
+                when (resource.localName) {
+                    case "Font" -> {
+                        val file = resource.child("FontFile")?.textContent ?: ""
+                        val name = resource.attribute("FamilyName") ?:
+                            resource.attribute("FontName") ?:
+                            ""
+                        val family = if (file == "")
+                            name
+                        else
+                            context.register(resolve(folder, file), name)
+                        if (family != "") faces.put(id, family)
+                    }
+
+                    case "MultiMedia" -> {
+                        val file = resource.child("MediaFile")?.textContent ?: continue
+                        media.put(id, resolve(folder, file))
+                    }
+
+                    case "DrawParam" -> parameters.put(id, resource)
+                    else -> Unit
+                }
+            }
+        }
+    }
+}

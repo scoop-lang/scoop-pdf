@@ -9,6 +9,7 @@ members = [
     "src/scoop.pdf.remote",
     "src/scoop.pdf.ui",
     "src/scoop.pdf.layout",
+    "src/scoop.office.ofd",
 ]
 
 [registry]

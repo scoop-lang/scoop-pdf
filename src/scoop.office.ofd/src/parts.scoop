@@ -1,0 +1,63 @@
+package scoop.office.ofd
+
+import scoop.collections.*
+import scoop.orElse
+import scoop.text.*
+import scoop.xml.*
+
+/** Resolve ST_Loc references entirely within the archive. An empty key can never match a file. */
+internal fun resolve(directory: String, location: String): String {
+    val value = location.trim().replace('\\', '/')
+    if (value == "" || value.contains(':')) return ""
+    val path = if (value.startsWith('/')) value else directory + value
+    val segments = ArrayList<String>()
+    for (segment in path.split('/')) {
+        if (segment == "" || segment == ".") continue
+        if (segment == "..") {
+            if (segments.size == 0L) return ""
+            segments.removeAt(segments.size - 1L)
+        } else
+            segments.add(segment)
+    }
+    return segments.joinToString("/")
+}
+
+internal fun directory(path: String): String = path.substring(0L, path.lastIndexOf('/') + 1L)
+
+internal fun XmlElement.child(name: String): XmlElement? {
+    for (element in elements())
+        if (element.localName == name) return Some(element)
+    return None
+}
+
+internal class Parts(private val files: HashMap<String, Array<Byte>>) {
+    // Some producers disagree on case (TPLS vs Tpls). Never guess between
+    // two entries or replace an exact match, even on a case-insensitive host.
+    private val aliases = HashMap<String, String>()
+    init {
+        for (name in files.keys) {
+            val key = name.lowercaseAscii()
+            aliases.put(key, if (aliases.containsKey(key)) "" else name)
+        }
+    }
+
+    fun bytes(path: String): Array<Byte>? = files[path]
+        .orElse { files[aliases[path.lowercaseAscii()] ?: ""] }
+
+    fun xml(path: String, options: OfdOptions): XmlElement? {
+        val data = when (bytes(path)) {
+            case Some(val content) -> content
+
+            case None -> {
+                options.onWarning(OfdWarning(path, "missing part"))
+                return None
+            }
+        }
+        try {
+            return Some(Xml.parse(data).root)
+        } catch (_: XmlException) {
+            options.onWarning(OfdWarning(path, "malformed XML"))
+            return None
+        }
+    }
+}

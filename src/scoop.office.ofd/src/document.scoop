@@ -1,0 +1,99 @@
+package scoop.office.ofd
+
+import scoop.archive.*
+import scoop.archive.zip.*
+import scoop.collections.*
+import scoop.graphics.text.FontCollection
+import scoop.pdf.writer.PdfExport
+import scoop.pdf.writer.PdfOutput
+import scoop.pdf.writer.PdfWriteOptions
+import scoop.pdf.writer.PdfWriter
+import scoop.pdf.writer.writePdf
+import scoop.pdf.writer.writePdfTo as exportTo
+import scoop.platform.io.*
+import scoop.xml.*
+
+/** A recoverable omission in a package part. No attachment or signature is interpreted. */
+public struct OfdWarning(val part: String, val detail: String)
+
+/** Rendering borrows the caller's fonts and copies them before registering document faces. */
+public struct OfdOptions(
+    val fonts: FontCollection? = None,
+    val fallbackFamilies: Array<String> = [],
+    val pdf: PdfWriteOptions = PdfWriteOptions(),
+    val onWarning: (OfdWarning) -> Unit = { _ -> Unit }
+)
+
+/** The package cannot identify a document with at least one page. */
+public class OfdException public constructor(message: String) : Exception(Some(message))
+
+/** An in-memory package. The input can be closed immediately after openOfd returns. */
+public class OfdDocument internal constructor(
+    private val parts: Parts,
+    private val roots: Array<String>
+) {
+    /** Return ordinary writer output, ready for openPdf(result.bytes). */
+    public fun toPdf(options: OfdOptions = OfdOptions()): PdfOutput {
+        return writePdf(options.pdf) { render(it, options) }
+    }
+
+    /** Deliver a complete PDF to a borrowed sink. The caller remains responsible for close. */
+    public fun writePdfTo(sink: ByteSink, options: OfdOptions = OfdOptions()): PdfExport {
+        return exportTo(sink, options.pdf) { render(it, options) }
+    }
+
+    internal fun render(writer: PdfWriter, options: OfdOptions) {
+        var pages = 0L
+        for (root in roots) {
+            val document = parts.xml(root, options) ?: continue
+            pages += (options.fonts?.copy() ?: FontCollection())
+                .use { fonts ->
+                    DocumentRenderer(parts, root, options, fonts).draw(writer, document)
+                }
+        }
+        if (pages == 0L) throw OfdException("no pages in OFD document")
+    }
+}
+
+private val limits = ZipReadOptions(
+    maxArchiveBytes = 67108864L,
+    limits = ArchiveLimits(
+        maxEntries = 16384L,
+        maxEntryBytes = 33554432L,
+        maxTotalBytes = 134217728L
+    )
+)
+
+/** Read a ZIP-based OFD package without extracting files to the host filesystem. */
+public fun openOfd(bytes: Array<Byte>): OfdDocument = ZipArchive
+    .open(bytes, limits)
+    .use { load(it) }
+
+/** Read from the current position through EOF without closing the source. */
+public fun openOfd(source: ByteSource): OfdDocument = ZipArchive
+    .open(source, limits)
+    .use { load(it) }
+
+private fun load(reader: ArchiveReader): OfdDocument {
+    val files = HashMap<String, Array<Byte>>()
+    while (true) {
+        val entry = reader.next() ?: break
+        if (entry.kind != ArchiveEntryKind.File) continue
+        val name = resolve("", entry.name)
+        if (name == "") continue
+        if (files.containsKey(name)) throw OfdException("ambiguous OFD part: " + name)
+        files.put(name, reader.readAllBytes())
+    }
+    val parts = Parts(files)
+    val index = parts.bytes("OFD.xml") ?: throw OfdException("missing OFD.xml")
+    val root = Xml.parse(index).root
+    if (root.localName != "OFD") throw OfdException("invalid OFD root")
+    val roots = ArrayList<String>()
+    for (body in root.elements()) {
+        if (body.localName != "DocBody") continue
+        val path = resolve("", body.child("DocRoot")?.textContent ?: "")
+        if (path != "") roots.add(path)
+    }
+    if (roots.size == 0L) throw OfdException("missing OFD DocRoot")
+    return OfdDocument(parts, roots.toArray())
+}

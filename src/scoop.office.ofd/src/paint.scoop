@@ -1,0 +1,150 @@
+package scoop.office.ofd
+
+import scoop.graphics.*
+import scoop.pdf.writer.PdfPageWriter
+import scoop.xml.XmlElement
+
+/** Keep the writer's canvas active for source-aware page.drawText calls.
+ * Canvas.withState lends a child and disables the writer's original canvas. */
+internal fun PdfPageWriter.transformed(block: (Canvas) -> Unit) {
+    val target = canvas
+    target.save()
+    try {
+        block(target)
+    } finally {
+        target.restore()
+    }
+}
+
+/** Expected feature gaps are isolated to one graphic unit. Writer failures must still propagate. */
+internal class UnsupportedGraphic(val detail: String) : Exception(Some(detail))
+
+internal class PagePainter(
+    private val document: DocumentRenderer,
+    private val source: String,
+    private val page: PdfPageWriter,
+    private val resources: Resources
+) {
+    fun draw(content: XmlElement) {
+        children(content, Style(), 0)
+    }
+
+    private fun children(group: XmlElement, inherited: Style, depth: Int) {
+        if (depth > 64) {
+            document.warn(source, "nested page blocks exceed 64 levels")
+            return
+        }
+        for (node in group.elements()) {
+            if (!node.flag("Visible", true)) continue
+            val style = inherited.resolve(node, resources)
+            when (node.localName) {
+                case "Layer" -> children(node, style, depth + 1)
+                case "PageBlock" -> children(node, style, depth + 1)
+                else -> paint(node, style)
+            }
+        }
+    }
+
+    private fun paint(node: XmlElement, style: Style) {
+        val problem = try {
+            val bounds = box(node.attribute("Boundary") ?: "") ?:
+                throw UnsupportedGraphic("missing or invalid boundary")
+            val transform = when (node.attribute("CTM")) {
+                case Some(val value) ->
+                    Some(matrix(value) ?: throw UnsupportedGraphic("invalid CTM"))
+                case None -> None
+            }
+            // Boundary is in parent coordinates. CTM only affects the content inside it.
+            page
+                .transformed { canvas ->
+                    canvas.clipRect(bounds)
+                    canvas.translate(bounds.x, bounds.y)
+                    if (transform != None) canvas.concat(transform!!)
+                    when (node.localName) {
+                        case "PathObject" -> drawPath(canvas, node, style)
+                        case "ImageObject" -> image(node, bounds, transform != None)
+                        case "TextObject" -> drawText(document, resources, page, node, style)
+                        else -> throw UnsupportedGraphic("unsupported object")
+                    }
+                }
+            ""
+        } catch (error: UnsupportedGraphic) {
+            error.detail
+        } catch (_: IllegalArgumentException) {
+            "invalid drawing parameters"
+        } catch (_: GraphicsException) {
+            "unsupported graphics data"
+        }
+        if (problem != "") {
+            val id = node.attribute("ID") ?: "?"
+            document.warn(source, node.localName + " " + id + ": " + problem)
+        }
+    }
+
+    private fun image(node: XmlElement, bounds: Rect, transformed: Boolean) {
+        val id = node.attribute("ResourceID") ?: ""
+        val file = resources.image(id) ?: throw UnsupportedGraphic("missing media " + id)
+        val bytes = document.parts.bytes(file) ?: throw UnsupportedGraphic("missing image " + file)
+        // An OFD image is mapped from the unit square by its CTM.
+        val target = if (transformed)
+            Rect(0.0, 0.0, 1.0, 1.0)
+        else
+            Rect(0.0, 0.0, bounds.width, bounds.height)
+        Image
+            .decode(bytes)
+            .use { bitmap -> page.drawImage(bitmap, target, opacity = node.opacity()) }
+    }
+}
+
+/** Parse into a complete path before painting. A partial fill could obscure the rest of the page. */
+private class PathData(data: String) {
+    private val terms = tokens(data, commands = true)
+    private var cursor = 0L
+
+    private fun coordinate(): Double {
+        if (cursor >= terms.size) throw UnsupportedGraphic("incomplete path")
+        val value = terms[cursor]
+        cursor += 1L
+        return number(value) ?: throw UnsupportedGraphic("invalid path coordinate")
+    }
+
+    private fun point(): Point = Point(coordinate(), coordinate())
+
+    fun build(builder: PathBuilder) {
+        while (cursor < terms.size) {
+            val command = terms[cursor]
+            cursor += 1L
+            when (command) {
+                case "S" -> builder.moveTo(point())
+                case "M" -> builder.moveTo(point())
+                case "L" -> builder.lineTo(point())
+                case "Q" -> builder.quadraticTo(point(), point())
+                case "B" -> builder.cubicTo(point(), point(), point())
+                case "C" -> builder.closeContour()
+                else -> throw UnsupportedGraphic("unsupported path command " + command)
+            }
+        }
+    }
+}
+
+private fun drawPath(canvas: Canvas, node: XmlElement, style: Style) {
+    val data = node.child("AbbreviatedData")?.textContent ?:
+        throw UnsupportedGraphic("missing path")
+    val rule = if (node.attribute("Rule") == Some("Even-Odd"))
+        FillRule.EvenOdd
+    else
+        FillRule.NonZero
+    val alpha = node.opacity()
+    path(rule) { PathData(data).build(this) }
+        .use { shape ->
+            if (node.flag("Fill", false)) {
+                val color = style.fill.withAlpha(style.fill.alpha * alpha)
+                canvas.drawPath(shape, Paint(color))
+            }
+            if (node.flag("Stroke", true)) {
+                val color = style.stroke.withAlpha(style.stroke.alpha * alpha)
+                canvas.drawPath(shape, Paint(color, PaintingStyle.Stroke, style.width))
+            }
+            Unit
+        }
+}
