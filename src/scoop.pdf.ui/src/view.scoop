@@ -5,13 +5,12 @@ import scoop.math.*
 import scoop.pdf.*
 import scoop.pdf.reader.*
 import scoop.platform.concurrent.currentThreadId
-import scoop.platform.fs.Path as FilePath
 import scoop.surface.*
 import scoop.ui.*
 import scoop.ui.text.*
 import scoop.window.*
 
-private struct OpenResult(val info: PdfViewInfo, val initial: PdfPageSize)
+private struct OpenResult(val info: PdfViewInfo, val initial: PdfPageSize, val sparse: Boolean)
 
 private struct PageResult(val size: PdfPageSize, val text: PdfTextPage?, val error: Throwable?)
 
@@ -32,6 +31,8 @@ public class PdfView internal constructor(
     private var opened: PdfViewInfo? = None
     private var stack: PageStack? = None
     private val pages = ArrayList<PageState>()
+    private var sparse = false
+    private var pendingSelectAll = false
     private var selectionRevision = 0L
     private var selectionReads = PdfCancellation()
     private var navigationPage: Long? = None
@@ -81,7 +82,7 @@ public class PdfView internal constructor(
         },
         { factor, point -> if (!closed) zoomAt(factor, point) }
     )
-    private val queue = ReaderQueue()
+    private val queue = createReaderQueue(proxy)
     private var find: SearchSession? = None
     public val searchProgress: PdfSearchProgress?
         get() {
@@ -130,6 +131,12 @@ public class PdfView internal constructor(
             return stack?.offset ?: Point(0.0, 0.0)
         }
 
+    /** Snapshot of page placements for this viewport. Publish it with the accepted frame. */
+    public fun visiblePages(): Array<PdfPagePlacement> {
+        checkThread()
+        return stack?.visible() ?: []
+    }
+
     private fun checkThread() {
         if (currentThreadId() != thread)
             throw IllegalStateException(Some("PDF view belongs to its UI thread"))
@@ -166,15 +173,11 @@ public class PdfView internal constructor(
 
     /** The supplied immutable input is retained until the worker has copied it. */
     public fun open(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()) {
-        openSession(options) { openPdf(bytes, options) }
+        openSource(options) { openPdf(bytes, options) }
     }
 
-    /** The file is opened on the reader thread and can be read on demand. */
-    public fun openFile(file: FilePath, options: PdfOpenOptions = PdfOpenOptions()) {
-        openSession(options) { openPdfFile(file, options) }
-    }
-
-    private fun openSession(options: PdfOpenOptions, create: () -> PdfDocument) {
+    /** The worker owns the new document. The factory must create it on the worker thread. */
+    public fun openSource(options: PdfOpenOptions = PdfOpenOptions(), create: () -> PdfDocument) {
         checkOpen()
         requireView(options.limits.maxBitmapBytes >= 4L, "PDF view needs room for one BGRA pixel")
         reset()
@@ -193,10 +196,11 @@ public class PdfView internal constructor(
                     } catch (_: PdfException) {
                         PdfPageSize(612.0, 792.0)
                     }
-                OpenResult(info, estimate)
+                OpenResult(info, estimate, doc.isRangeBacked)
             },
             { result ->
                 val info = result.info
+                sparse = result.sparse
                 opened = Some(info)
                 stack = Some(
                     PageStack(
@@ -215,7 +219,7 @@ public class PdfView internal constructor(
                 controller.refresh()
                 if (info.pageCount > 0L && info.permissions.extractText) {
                     ensurePage(0L)
-                    if (info.pageCount > 1L) ensurePage(info.pageCount - 1L)
+                    if (!sparse && info.pageCount > 1L) ensurePage(info.pageCount - 1L)
                 }
             },
             { error ->
@@ -304,6 +308,8 @@ public class PdfView internal constructor(
         invalidateTiles()
         queue.discardFrom(SESSION)
         opened = None
+        sparse = false
+        pendingSelectAll = false
         stack = None
         invalidateReads()
         target.reset(None, false)
@@ -400,8 +406,26 @@ public class PdfView internal constructor(
         checkOpen();
         return controller.execute(TextEditCommand.Copy)
     }
+    /** Range-backed documents defer loading the last page until the user
+     * requests this command. A new selection supersedes the pending command. */
     public fun selectAll(): Boolean {
-        checkOpen();
+        checkOpen()
+        val info = opened ?: return false
+        if (sparse &&
+            info.pageCount >
+            0L &&
+            info.permissions.extractText &&
+            (!presentValue(target.first) || !presentValue(target.last))
+        ) {
+            val first = ensurePage(0L, INTERACTION)
+            val last = ensurePage(info.pageCount - 1L, INTERACTION)
+            pendingSelectAll = (first.loading || last.loading) &&
+                !first.failed &&
+                !last.failed &&
+                !first.textFailed &&
+                !last.textFailed
+            return pendingSelectAll
+        }
         return controller.execute(TextEditCommand.SelectAll)
     }
 
@@ -471,6 +495,7 @@ public class PdfView internal constructor(
     }
 
     private fun selectionChanged() {
+        pendingSelectAll = false
         navigationPage = None
         invalidateReads()
         for (page in pages)
@@ -596,6 +621,13 @@ public class PdfView internal constructor(
                                 (!presentValue(end) && presentValue(target.last))
                             )
                                 controller.refresh()
+                            if (pendingSelectAll &&
+                                presentValue(target.first) &&
+                                presentValue(target.last)
+                            ) {
+                                pendingSelectAll = false
+                                val _ = controller.execute(TextEditCommand.SelectAll)
+                            }
                             if (info.permissions.accessibility &&
                                 options.accessibility &&
                                 text.status ==
@@ -627,6 +659,7 @@ public class PdfView internal constructor(
                     }
                     when (result.error) {
                         case Some(val error) -> {
+                            pendingSelectAll = false
                             page.textFailed = true
                             onError(error)
                         }
@@ -637,6 +670,7 @@ public class PdfView internal constructor(
             },
             { error ->
                 page.loading = false
+                pendingSelectAll = false
                 page.failed = true
                 evictPages()
                 scope.requestFrame()
@@ -683,7 +717,8 @@ public class PdfView internal constructor(
     }
 
     private fun warmNeighbours(layout: PageStack, visible: Array<PdfPagePlacement>) {
-        if (lastPrefetch == viewRevision || !options.prefetch || visible.size == 0L) return
+        if (sparse || lastPrefetch == viewRevision || !options.prefetch || visible.size == 0L)
+            return
         lastPrefetch = viewRevision
         if (visible.size >= options.retainedTextPages) return
         val next = visible[visible.size - 1L].pageIndex + 1L

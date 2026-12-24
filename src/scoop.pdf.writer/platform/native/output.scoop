@@ -1,0 +1,33 @@
+package scoop.pdf.writer
+
+import scoop.platform.fs.*
+
+/** Stage beside the destination. On any pre-rename failure the original file stays untouched. */
+public fun writePdfFile(
+    path: Path,
+    options: PdfWriteOptions = PdfWriteOptions(),
+    replaceExisting: Boolean = true,
+    block: (PdfWriter) -> Unit
+): PdfExport = produce(options, block) { output, summary ->
+    if (path.fileName == None) invalid("expected a PDF file path")
+    val parent = path.parent ?: Path.fromString(".")
+    val folder = if (parent == Path.fromString("")) Path.fromString(".") else parent
+    val stage = createTempFile(Some(folder), ".scoop-pdf-")
+    try {
+        File
+            .open(stage, OpenOptions(read = false, write = true))
+            .use { file ->
+                transfer(output, summary.byteCount, file)
+                file.syncAll()
+            }
+        stage.moveTo(path, replaceExisting)
+    } catch (error: Throwable) {
+        try {
+            stage.delete()
+        } catch (_: Throwable) {
+            Unit
+        }
+        throw error
+    }
+    summary
+}

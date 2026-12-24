@@ -1,0 +1,91 @@
+package scoop.pdf.ui
+
+import scoop.pdf.reader.*
+import scoop.platform.concurrent.ConditionVariable
+import scoop.platform.concurrent.Mutex
+import scoop.platform.concurrent.Thread
+import scoop.window.ApplicationProxy
+
+internal fun createReaderQueue(proxy: ApplicationProxy): ReaderQueue = ReaderQueue()
+
+/** Lowest number first, FIFO within a priority. Workers never wait on the application event loop. */
+internal class ReaderQueue : Closeable {
+    private val lock = Mutex()
+    private val available = ConditionVariable(lock)
+    private val items = ArrayList<Work>()
+    private var stopping = false
+    private var closed = false
+    private val worker = Thread.start { runQueue() }
+
+    fun submit(priority: Int, ticket: PdfCancellation? = None, action: (ReaderOwner) -> Unit) {
+        if (closed) throw IllegalStateException(Some("closed PDF worker"))
+        lock
+            .withLock {
+                items.add(Work(priority, ticket, action))
+                available.signal()
+            }
+    }
+    fun promote(token: PdfCancellation, priority: Int) {
+        lock
+            .withLock {
+                for (job in items) {
+                    val owner = job.ticket ?: continue
+                    if (owner === token && priority < job.priority) job.priority = priority
+                }
+            }
+    }
+
+    /** Called by the UI owner when switching documents or superseding a batch of tiles. */
+    fun discardFrom(priority: Int, until: Int = Int.MAX_VALUE) {
+        lock
+            .withLock {
+                var i = items.size
+                while (i > 0L) {
+                    i -= 1L
+                    if (items[i].priority >= priority && items[i].priority < until)
+                        items.removeAt(i)
+                }
+            }
+    }
+    private fun take(): Work? = lock
+        .withLock {
+            while (!stopping && items.size == 0L)
+                available.await()
+            if (stopping) return@withLock None
+            var first = 0L
+            for (i in 1L..<items.size) {
+                if (items[i].priority < items[first].priority) first = i
+            }
+            val result = items[first]
+            items.removeAt(first)
+            return@withLock Some(result)
+        }
+    private fun runQueue() {
+        val owner = ReaderOwner()
+        try {
+            while (true) {
+                val job = take() ?: break
+                if (job.ticket?.isCancelled ?: false) continue
+                job.action(owner)
+            }
+        } finally {
+            owner.close()
+        }
+    }
+    public override fun close() {
+        if (closed) return
+        closed = true
+        lock
+            .withLock {
+                stopping = true
+                items.clear()
+                available.signal()
+            }
+        try {
+            worker.dispose()
+        } finally {
+            available.dispose()
+            lock.dispose()
+        }
+    }
+}

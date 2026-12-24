@@ -4,6 +4,7 @@ import scoop.pdf.*
 import scoop.graphics.*
 import scoop.graphics.text.*
 import scoop.test.*
+import scoop.compiler.includeBytes
 
 private class Borrow {
     var writer: PdfWriter? = None
@@ -98,9 +99,11 @@ private class DocumentTests {
     }
     @Test
     fun linePagination() {
-        FontCollection()
+        FontCollection(false)
             .use { fonts ->
-                Paragraph(fonts, "First\nSecond")
+                fonts.register(includeBytes("data/Roboto-Regular.ttf"), "Latin")
+                val style = textStyle { families = ["Latin"] }
+                Paragraph(fonts, "First\nSecond", style)
                     .use { paragraph ->
                         paragraph
                             .layout(200.0)

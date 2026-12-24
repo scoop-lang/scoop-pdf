@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.writer"
-version = "0.1.1"
+version = "0.1.2"
 kind = "library"
 description = "使用 SkPDF 和 Scoop 画布生成带文字与图片的 PDF"
 categories = ["graphics", "text"]
@@ -16,7 +16,11 @@ documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.pdf
 readme = "README.md"
 supported-targets = [
     "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
     "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-ohos",
+    "wasm32-unknown-wasmgc",
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc-ucrt",
     "x86_64-unknown-linux-gnu",
@@ -27,8 +31,25 @@ supported-targets = [
 [[sources]]
 path = "src"
 
+[[sources]]
+path = "platform/native"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
 [[test.sources]]
 path = "tests"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[test.sources]]
+path = "tests/audit.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/document.scoop"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests/structure.scoop"
+when = { env = "wasmgc" }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"

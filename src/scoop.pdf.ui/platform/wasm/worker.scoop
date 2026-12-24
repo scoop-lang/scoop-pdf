@@ -1,0 +1,70 @@
+package scoop.pdf.ui
+
+import scoop.pdf.reader.*
+import scoop.window.ApplicationProxy
+
+internal fun createReaderQueue(proxy: ApplicationProxy): ReaderQueue = ReaderQueue(proxy)
+
+/** Browser builds have one event loop. Yield between jobs so a newly posted
+ * interaction can preempt low priority tiles and pending search pages. */
+internal class ReaderQueue(private val proxy: ApplicationProxy) : Closeable {
+    private val items = ArrayList<Work>()
+    private val owner = ReaderOwner()
+    private var scheduled = false
+    private var closed = false
+
+    fun submit(priority: Int, ticket: PdfCancellation? = None, action: (ReaderOwner) -> Unit) {
+        if (closed) throw IllegalStateException(Some("closed PDF worker"))
+        items.add(Work(priority, ticket, action))
+        schedule()
+    }
+
+    private fun schedule() {
+        if (scheduled || closed || items.size == 0L) return
+        scheduled = true
+        val posted = proxy
+            .post { _ ->
+                try {
+                    if (!closed && items.size > 0L) {
+                        var first = 0L
+                        for (i in 1L..<items.size) {
+                            if (items[i].priority < items[first].priority) first = i
+                        }
+                        val job = items[first]
+                        items.removeAt(first)
+                        if (!(job.ticket?.isCancelled ?: false)) job.action(owner)
+                    }
+                } finally {
+                    scheduled = false
+                    if (closed) owner.close() else schedule()
+                }
+            }
+        if (!posted) {
+            scheduled = false
+            close()
+            throw IllegalStateException(Some("PDF event loop stopped"))
+        }
+    }
+
+    fun promote(token: PdfCancellation, priority: Int) {
+        for (job in items) {
+            val current = job.ticket ?: continue
+            if (current === token && priority < job.priority) job.priority = priority
+        }
+    }
+
+    fun discardFrom(priority: Int, until: Int = Int.MAX_VALUE) {
+        var i = items.size
+        while (i > 0L) {
+            i -= 1L
+            if (items[i].priority >= priority && items[i].priority < until) items.removeAt(i)
+        }
+    }
+
+    public override fun close() {
+        if (closed) return
+        closed = true
+        items.clear()
+        owner.close()
+    }
+}

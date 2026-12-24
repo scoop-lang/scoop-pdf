@@ -8,20 +8,16 @@
 
 ## 运行
 
-从 `scoop-pdf` 仓库根目录执行。使用 Scoop 0.1.10、Python 3.10+ 和 curl。下例为 macOS ARM64。Linux x86_64 改用 `x86_64-unknown-linux-gnu`。Linux 需具备图形库的系统链接依赖。脚本按锁定摘要准备 [PDFium SDK](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.2.0)，输出运行库的绝对路径。
+从 `scoop-pdf` 根目录运行。使用 Scoop 0.1.10，Linux 需具备图形库的系统链接依赖。静态 PDFium 由 reader 包提供。
 
 ```sh
 work=$(mktemp -d)
-target=aarch64-apple-darwin
 cp -R examples/roundtrip "$work/app"
-SCOOP_PDFIUM_LIBRARY=$(python3 scripts/prepare_pdfium.py \
-  --target "$target" --output "$work/sdk" --archive-dir "$work/archives")
-export SCOOP_PDFIUM_LIBRARY
 scoop run "$work/app" --release --package-cache "$work/cache" -- "$work/output.pdf"
 scoop run "$work/app" --release --package-cache "$work/cache" --frozen -- "$work/offline.pdf"
 ```
 
-程序会写入指定的输出路径，已有同名文件会被覆盖。临时目录中的第一次运行从空包缓存解析依赖。第二次使用已有的锁文件和缓存离线运行。Windows x64 使用 `sco`、`x86_64-pc-windows-msvc-ucrt` 和脚本返回的 `pdfium.dll` 路径。
+程序会写入指定的输出路径，已有同名文件会被覆盖。临时目录中的第一次运行从空包缓存解析依赖。第二次使用已有的锁文件和缓存离线运行。Windows x64 使用 `sco`。
 
 独立验证可通过 uv 在隔离环境中执行。若当前 Python 环境已有 PyMuPDF 1.28.0，直接运行 `python examples/roundtrip/verify.py "$work/output.pdf"` 即可。
 

@@ -1,6 +1,6 @@
 # scoop.pdf.writer
 
-使用 `scoop.graphics 0.1.8` 的 SkPDF 从空白画布生成多页 PDF。库本身不加载 PDFium，也不需要窗口。首版支持 macOS、GNU/Linux 和 Windows 的清单目标。
+使用 `scoop.graphics 0.1.8` 的 SkPDF 从空白画布生成多页 PDF。库本身不加载 PDFium，也不需要窗口。支持与 scoop.ui 相同的 11 个目标。Web 和无系统字体的宿主应注册字体字节，并为段落指定字体族。
 
 ```scoop
 import scoop.pdf.*
@@ -9,8 +9,9 @@ import scoop.graphics.*
 import scoop.graphics.text.*
 
 val options = PdfWriteOptions(metadata = PdfMetadata(title = Some("两页文字")))
-val output = FontCollection().use { fonts ->
-    Paragraph(fonts, "Page 1\nPage 2").use { paragraph ->
+val output = FontCollection(false).use { fonts ->
+    fonts.register(fontBytes, "Document")
+    Paragraph(fonts, "Page 1\nPage 2", textStyle { families = ["Document"] }).use { paragraph ->
         paragraph.layout(240.0).use { layout ->
             writePdf(options) { doc ->
                 for (i in 0L..<2L) {

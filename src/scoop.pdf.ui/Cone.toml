@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.ui"
-version = "0.1.0"
+version = "0.1.1"
 kind = "library"
 description = "Scoop UI 的 PDF 连续阅读视图、瓦片渲染、文本选择与跨页复制"
 categories = ["ui", "graphics", "text"]
@@ -16,13 +16,36 @@ documentation = "https://github.com/scoop-lang/scoop-pdf/blob/main/src/scoop.pdf
 readme = "README.md"
 supported-targets = [
     "aarch64-apple-darwin",
+    "aarch64-apple-ios",
+    "aarch64-apple-ios-sim",
     "aarch64-unknown-linux-gnu",
+    "aarch64-unknown-linux-ohos",
+    "wasm32-unknown-wasmgc",
     "x86_64-apple-darwin",
     "x86_64-pc-windows-msvc-ucrt",
     "x86_64-unknown-linux-gnu",
     "x86_64-w64-windows-llvm-mingw-msvcrt",
     "x86_64-w64-windows-llvm-mingw-ucrt",
 ]
+
+[[sources]]
+path = "src"
+
+[[sources]]
+path = "platform/native"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[sources]]
+path = "platform/wasm"
+when = { env = "wasmgc" }
+
+[[test.sources]]
+path = "tests"
+when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+
+[[test.sources]]
+path = "tests/geometry.scoop"
+when = { env = "wasmgc" }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
@@ -36,7 +59,7 @@ supported-targets = [
 "scoop:scoop.ui" = "0.1.5"
 "scoop:scoop.text" = "0.1.1"
 "scoop:scoop.pdf" = "0.1.1"
-"scoop:scoop.pdf.reader" = "0.1.0"
+"scoop:scoop.pdf.reader" = "0.1.1"
 
 [test-dependencies]
 "scoop:scoop.test" = "0.1.0"

@@ -1,7 +1,6 @@
 package scoop.pdf.writer
 
 import scoop.pdf.*
-import scoop.platform.fs.*
 import scoop.platform.io.*
 import scoop.platform.memory.NativeByteBuffer
 
@@ -19,7 +18,7 @@ public struct PdfExport(
     val diagnostics: Array<PdfDiagnostic>
 )
 
-private fun <T> produce(
+internal fun <T> produce(
     options: PdfWriteOptions,
     block: (PdfWriter) -> Unit,
     deliver: (Ptr<Unit>, PdfExport) -> T
@@ -71,7 +70,7 @@ public fun writePdf(
 }
 
 // SkPDF must finish before delivery. Copy from the native spool in bounded chunks.
-private fun transfer(output: Ptr<Unit>, size: Long, sink: ByteSink) {
+internal fun transfer(output: Ptr<Unit>, size: Long, sink: ByteSink) {
     NativeByteBuffer
         .allocate(65536L)
         .use { buffer ->
@@ -101,35 +100,5 @@ public fun writePdfTo(
     block: (PdfWriter) -> Unit
 ): PdfExport = produce(options, block) { output, summary ->
     transfer(output, summary.byteCount, sink)
-    summary
-}
-
-/** Stage beside the destination. On any pre-rename failure the original file stays untouched. */
-public fun writePdfFile(
-    path: Path,
-    options: PdfWriteOptions = PdfWriteOptions(),
-    replaceExisting: Boolean = true,
-    block: (PdfWriter) -> Unit
-): PdfExport = produce(options, block) { output, summary ->
-    if (path.fileName == None) invalid("expected a PDF file path")
-    val parent = path.parent ?: Path.fromString(".")
-    val folder = if (parent == Path.fromString("")) Path.fromString(".") else parent
-    val stage = createTempFile(Some(folder), ".scoop-pdf-")
-    try {
-        File
-            .open(stage, OpenOptions(read = false, write = true))
-            .use { file ->
-                transfer(output, summary.byteCount, file)
-                file.syncAll()
-            }
-        stage.moveTo(path, replaceExisting)
-    } catch (error: Throwable) {
-        try {
-            stage.delete()
-        } catch (_: Throwable) {
-            Unit
-        }
-        throw error
-    }
     summary
 }
