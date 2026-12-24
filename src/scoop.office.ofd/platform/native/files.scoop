@@ -1,11 +1,14 @@
 package scoop.office.ofd
 
+import scoop.archive.zip.ZipReadOptions
 import scoop.pdf.writer.PdfExport
 import scoop.pdf.writer.writePdfFile as exportFile
 import scoop.platform.fs.*
 
 /** Load the input completely before opening an output path. */
-public fun openOfd(path: Path): OfdDocument = File.open(path).use { openOfd(it) }
+public fun openOfd(path: Path, zip: ZipReadOptions = ofdArchiveDefaults): OfdDocument = File
+    .open(path)
+    .use { openOfd(it, zip) }
 
 /** Stage a complete PDF beside the destination before replacing it. */
 public fun OfdDocument.writePdfFile(
