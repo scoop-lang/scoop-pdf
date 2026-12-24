@@ -1,51 +1,51 @@
 # scoop-pdf
 
-**Scoop PDF 阅读、文字选择和多页生成**
-
-给定一份已有 PDF，可以按需绘制页面、跨页选择并复制文字。给定一组已经排好的内容，可以直接生成多页 PDF。两个方向可以单独安装，也可以在同一个程序里完成导出与预览。
+阅读、编辑和生成 PDF。先试[预览应用](docs/preview.md)，内置三页中文文稿，可直接检查导航、搜索、选择、批注、表单、页面操作和保存。
 
 ## 选包
 
 | Cone | 用途 | 原生依赖 |
 | --- | --- | --- |
 | [scoop.pdf](src/scoop.pdf/README.md) | 页尺寸、描述信息和错误 | 无 |
-| [scoop.pdf.reader](src/scoop.pdf.reader/README.md) | 字节或文件输入、分块渲染、提取、命中、检索和跨页复制 | 独立的 PDFium 运行库 |
+| [scoop.pdf.reader](src/scoop.pdf.reader/README.md) | 渲染、选字、导航、[编辑已有文档](docs/edit.md)、拼接、表单和批注 | 自带静态 PDFium |
+| [scoop.pdf.remote](src/scoop.pdf.remote/README.md) | 版本一致的远程分段阅读或完整下载 | reader 与原生 HTTP 客户端，Web 由宿主提供传输 |
+| [scoop.pdf.signature](src/scoop.pdf.signature/README.md) | 增量签署、验签与修订覆盖 | reader 与原生 OpenSSL，Web 由宿主提供 CMS |
 | [scoop.pdf.writer](src/scoop.pdf.writer/README.md) | 页画布、同宽分页、带源文字、图片、矢量、结构和链接 | `scoop.graphics` 携带的 SkPDF |
 | [scoop.pdf.ui](src/scoop.pdf.ui/README.md) | 单页及连续阅读、缩放旋转、检索、跨页选择、复制和只读语义 | reader 与 Scoop UI |
 | [scoop.pdf.layout](src/scoop.pdf.layout/README.md) | 从 `ParagraphFragment` 或 `Pagination` 导出多栏、续排、注音与行内对象 | writer 与 `scoop.text.layout.skia` |
 
-本页描述当前源码。每个 Cone 的 group 为 `scoop`。公共值和 writer 的版本为 `0.1.1`，reader、ui 和 layout `0.1.0`。使用已发布的包时，请按实际版本查阅接口。
-
-排版适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text) 的 `scoop.text.layout` 和 `scoop.text.layout.skia`。只生成 PDF 时无需下载 PDFium。
+本页描述当前源码。公共值、reader、ui 和 layout 的版本为 0.1.1，writer 为 0.1.2，remote、signature 为 0.1.0。生成端可单独使用，布局适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text)。
 
 ## 运行示例
 
-CI 与发布使用 [Scoop 0.1.10](.github/scoop-version)。在 GNU/Linux 上同时使用静态 Skia 与 GTK 时，建议使用该版本或更高版本，以便链接器分别解析两者的 HarfBuzz 符号。
-
-示例是独立消费工程，默认按各自的 `Cone.toml` 解析已发布依赖。核验本地改动时，可在示例的临时副本中通过 `[overrides]` 指向本地依赖。
-
-安装 Scoop 后从仓库根目录执行。下面是 macOS ARM64 的例子，Linux x86_64 将目标改成 `x86_64-unknown-linux-gnu`。脚本从 [scoop-ui-support v0.2.0](https://github.com/scoop-lang/scoop-ui-support/releases/tag/v0.2.0) 下载并校验固定版本的 PDFium。部署应用时携带所选平台的库和配套许可，放到可执行文件旁或设置绝对路径。
+采用 [Scoop 0.1.10](.github/scoop-version)。在相应版本已发布的环境中，可直接运行独立示例。检查工作区源码时，使用下面的本地方式。
 
 ```sh
-mkdir -p target
-export SCOOP_PDFIUM_LIBRARY=$(python3 scripts/prepare_pdfium.py --target aarch64-apple-darwin --output target/pdfium/sdk)
-scoop run examples/roundtrip --release -- "$PWD/target/pages.pdf"
-scoop run examples/viewer --release -- "$PWD/target/pages.pdf"
+scoop run examples/preview --release
+scoop run examples/roundtrip --release -- "$PWD/pages.pdf"
+scoop run examples/viewer --release -- "$PWD/pages.pdf"
 ```
 
-[读写联合示例](examples/roundtrip/README.md)从固定字体生成两页，检查页尺寸、文字、轮廓和像素。[阅读器示例](examples/viewer/README.md)展示滚轮、拖选与键盘操作。已声明的阅读与生成目标为 7 个桌面 ABI，详见各自清单。iOS SDK 归档独立提供，当前 Cone 不声明 iOS 支持。
+从源码构建时先取得 [scoop-ui-support](https://github.com/scoop-lang/scoop-ui-support) 的静态 SDK 归档。使用本地构建时，传入归档目录并在更新整组构建后重新生成版本锁。工作区检查会核对原生头文件、编译全部库，并用临时证书与回环 HTTP 服务验证实际行为。
+
+```sh
+python3.13 .github/scripts/workspace.py test --target aarch64-apple-darwin --archive-dir ../scoop-ui-support/dist/pdfium
+python3.13 scripts/run_example.py preview --archive-dir ../scoop-ui-support/dist/pdfium
+```
+
+[读写联合示例](examples/roundtrip/README.md)从固定字体生成两页，检查页尺寸、文字、轮廓和像素。[阅读器示例](examples/viewer/README.md)展示滚轮、拖选与键盘操作。库清单覆盖 scoop.ui 的 11 个目标，详见[交付与平台边界](docs/09-editing-and-delivery.md)。预览应用面向桌面。
 
 ## 在源码上运行测试
 
-与 [scoop-ui](https://github.com/scoop-lang/scoop-ui) 并列检出，使用 Python 3.13、curl、zstd 和官方 Scoop 工具链。图形头文件通过已发布的 `scoop.graphics` 获取。Linux 上的联合测试还需要 [CI 清单](.github/workflows/ci.yml)中的 GTK、Xvfb、D-Bus、Mesa 和 PyMuPDF。使用已发布依赖的应用无需克隆相邻仓库。
+使用 Python 3.13、curl、zstd 和官方 Scoop 工具链。图形头文件通过已发布的 `scoop.graphics` 获取。Linux 上的联合测试还需要 [CI 清单](.github/workflows/ci.yml)中的 GTK、Xvfb、D-Bus、Mesa 和 PyMuPDF。使用已发布依赖的应用无需克隆相邻仓库。
 
-工作区脚本会为本仓库的成员临时设置覆盖路径。以下命令要求所有外部依赖的对应版本都已发布。尚未发布的排版依赖需通过并列源码单独核验。
+工作区脚本会为本仓库的成员临时设置覆盖路径。默认从发行页下载并校验当前目标的静态 SDK，第三方依赖从 registry 读取。
 
 ```sh
-python3 .github/scripts/workspace.py test --target aarch64-apple-darwin --ui ../scoop-ui
+python3 .github/scripts/workspace.py test --target aarch64-apple-darwin
 ```
 
-[CI](https://github.com/scoop-lang/scoop-pdf/actions/workflows/ci.yml) 在 Linux 与 Windows 编译和测试本地工作区，逐包构建候选并验证 registry 发布与重试。手动触发 [Release](https://github.com/scoop-lang/scoop-pdf/actions/workflows/release.yml) 只生成候选包。`scoop/<包名>/v<版本>` 标签指向的提交必须先通过主线 CI 才能正式发布。
+[CI](https://github.com/scoop-lang/scoop-pdf/actions/workflows/ci.yml) 在 Linux x64、Linux ARM64 与 Windows x64 编译和测试本地工作区，在 Node 运行 WebAssembly 测试，逐包构建候选并验证 registry 发布与重试。手动触发 [Release](https://github.com/scoop-lang/scoop-pdf/actions/workflows/release.yml) 只生成候选包。`scoop/<包名>/v<版本>` 标签指向的提交必须先通过主线 CI 才能正式发布。
 
 ## 从两个操作看分工
 
@@ -66,16 +66,18 @@ python3 .github/scripts/workspace.py test --target aarch64-apple-darwin --ui ../
 | [02 · 页面与坐标](docs/02-pages.md) | 裁剪、旋转、缩放、滚动和瓦片原点怎样只应用一次 |
 | [03 · 阅读与渲染](docs/03-reader.md) | 如何打开、按需渲染、管理句柄、处理权限和失败 |
 | [04 · 文字、命中与选择](docs/04-text.md) | 如何从 PDF 字符得到可复制文本、字素边界、选区轮廓与搜索结果 |
-| [05 · 生成与排版接入](docs/05-writer.md) | 如何复用现有行布局，以及未来如何接入 `scoop-text` 的片段与源映射 |
+| [05 · 生成与排版接入](docs/05-writer.md) | 如何复用现有行布局，以及如何接入 `scoop-text` 的片段与源映射 |
 | [06 · 视图与运行时](docs/06-viewer.md) | 如何与 `scoop.ui` 的输入、帧提交、剪贴板和无障碍协议协作 |
 | [07 · 实测与验收](docs/07-validation.md) | 已经验证了什么，哪些文件仍有差异，如何判断实现达标 |
 | [08 · 实施与发布](docs/08-roadmap.md) | 两条开发路径如何独立推进、会合和按目标发版 |
+
+[编辑、签名与交付](docs/09-editing-and-delivery.md) · [阅读顺序与可见性](docs/reading-order.md) · [预览验收](docs/preview.md) · [静态 SDK 与交互功能复核](docs/review-static.md)
 
 [读写审查](docs/review-io.md)、[视图审查](docs/review-viewer.md)和[排版导出审查](docs/review-layout.md)记录各条调用路径、发现的问题与修正。
 
 ## 能力边界
 
-- 读取固定版式文档。保留页面原有位置与阅读顺序的证据，扫描页在没有文字层时仍可显示。首版不做 OCR、现有 PDF 编辑、表单交互、脚本执行或签名。
+- 读取固定版式文档。保留页面原有位置与阅读顺序的证据，扫描页在没有文字层时仍可显示。不执行文档脚本。OCR、合规认证和专用打印接口不在本次范围。
 - 生成新文件。基本单位为已确定尺寸的页，默认保留可表达的矢量内容。同宽栏支持按整行分页和首尾行数回退。高级分栏、脚注与表格由文档布局确定，适配器只消费已确认的片段。
 - 使用不同 PDF 阅读器时，分色连字、组合重音、多栏和双向文字的提取结果可能不同。应用需要分开验证外观、可复制文字和文档语义。
 

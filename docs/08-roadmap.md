@@ -2,7 +2,7 @@
 
 [← 实测与验收](07-validation.md) · [总览](../README.md)
 
-当前源码包含五个工作区成员、预编译 PDFium 下载器、两个独立示例和[自动化流程](../.github/workflows)。本页区分实现进度与各阶段退出条件。工作区已有代码不代表所有目标都通过了[验收矩阵](07-validation.md#matrix)，也不代表对应版本已经发布。
+当前源码包含七个工作区成员、预编译 PDFium 下载器、三个独立示例和[自动化流程](../.github/workflows)。本页区分实现进度与各阶段退出条件。工作区已有代码不代表所有目标都通过了[验收矩阵](07-validation.md#matrix)，也不代表对应版本已经发布。
 
 ## 交付顺序
 
@@ -16,7 +16,7 @@ M0 共同合同与可行性
                                             I2 平台扩展与正式发布
 ```
 
-公共值、独立生成、阅读和视图的调用路径已经实现。写入器用现有 SkPDF，阅读器通过独立动态库调用 PDFium。两边都可以在满足各自门槛后单独发布。额外的段落导出包在 W2 和高级排版引擎之上工作，不增加普通 writer 的运行依赖。
+公共值、独立生成、阅读和视图的调用路径已经实现。写入器用现有 SkPDF，阅读器静态链接 PDFium。两边都可以在满足各自门槛后单独发布。额外的段落导出包在 W2 和高级排版引擎之上工作，不增加普通 writer 的运行依赖。
 
 - M0、W1、W2、R1 和 R2 的接口、所有权和异常路径见[读写审查](review-io.md)。
 - V1 已支持连续与单页浏览、缩放旋转、按预算分档、跨页选择、检索和分块语义，详见[视图审查](review-viewer.md)。
@@ -42,11 +42,13 @@ M0 共同合同与可行性
 ```text
 scoop-pdf/
   src/scoop.pdf/           共享值与错误
-  src/scoop.pdf.reader/    阅读、文字、几何、检索、PDFium 薄桥
+  src/scoop.pdf.reader/    阅读、编辑、文字、几何、检索、PDFium 静态桥
+  src/scoop.pdf.remote/    HTTP 区间读取与完整下载
+  src/scoop.pdf.signature/ 增量签署与验签
   src/scoop.pdf.writer/    生成、页画布、SkPDF 薄桥
   src/scoop.pdf.ui/        视图、调度、选择与语义
   src/scoop.pdf.layout/    已确认片段和分页的语义与绘制适配
-  examples/                桌面阅读器与读写联合示例
+  examples/                桌面预览、最小阅读器与读写联合示例
   docs/fixtures/           可分发样本和固定验收输入
 
 scoop-ui-support/
@@ -57,19 +59,19 @@ scoop-ui-support/
 
 ## 原生交付和 CI
 
-1. **独立版本和许可。** [PDFium 交付记录](https://github.com/scoop-lang/scoop-ui-support/blob/v0.2.0/vendor/pdfium/README.md)锁定上游构建、源码提交和输入摘要。保留 `build/args.gn`、`build/revinfo.json` 和许可。`support.json` 记录 schema、component、target、源版本、ABI、库路径与功能开关。附带头文件、目标库、许可及校验表。与 [现有 Skia 发布矩阵](https://github.com/scoop-lang/scoop-ui-support/blob/v0.1.0/scripts/release.py) 分开计算需要重建的目标。旧版 Skia 归档不因新增 PDFium 被重发。
-2. **构建托管。** 由 `scoop-ui-support` 负责大型原生依赖。PDFium 的[独立工作流](https://github.com/scoop-lang/scoop-ui-support/blob/v0.2.0/.github/workflows/pdfium.yml)在 Linux 校验并封装上游 7 份输入，产出 9 份目标归档，3 个 Windows 目标共享同一份 DLL。其他组件优先 Linux 交叉编译，通过目标链接和运行验证后才宣称支持鸿蒙、Windows 或 Wasm。确需 Apple SDK 时按[Skia 工作流](https://github.com/scoop-lang/scoop-ui-support/blob/v0.2.0/.github/workflows/release.yml)在一次 ARM64 macOS 作业内顺序构建所需目标，含 Intel 交叉编译，每份通过后立即上传。常规 PR 不启动 Mac。
-3. **消费与打包。** `scoop-pdf` 只取版本锁选中的归档，命中缓存仍校验摘要，提供离线和本地目录模式。reader 的原生桥使用 PDFium C 接口，运行时通过受信任的绝对路径或可执行文件同目录加载。部署要随库携带对应许可。writer 只取匹配 `scoop.graphics` 版本已经打包的头文件，并沿用后者的静态库。验证同一最终程序只选定一个兼容的图形库版本。
-4. **平台验证。** 首先 Linux x86_64 跑无窗口读写、文字与像素差分，Windows x64 另查工具链和路径。已有 Apple 开发机补测 PDFKit、触控和设备绘制，必要时集中手动验证。iOS、鸿蒙、Wasm 和其余 ABI 各自验证链接、内存、线程及可分发性。Wasm 还需核对内存模型、异常模式、SIMD、字体、浏览器主线程阻塞与包体。纯生成和阅读端可拥有不同的目标集合。
-5. **发布顺序。** 先发布公共值包。writer 与 reader 按各自依赖独立发布，`scoop.pdf.ui` 等 reader 与 `scoop.ui` 对应版本可获取后再发布。`scoop.pdf.layout` 另需 writer、`scoop.text.layout` 和 `scoop.text.layout.skia` 的对应版本。每个 Cone 均先验证候选包，再合并并等待该提交的主线 CI，通过后使用 `scoop/<name>/v<version>` 标签。正式发布从空缓存回读源码包、目标包与版本详情并执行消费测试。禁止覆盖已有版本。
+1. **版本和许可。** 支持仓库锁定源码与依赖内容。SDK 包含 support.json、头文件、静态归档和许可。
+2. **构建托管。** 重型构建在 scoop-ui-support 完成。仅 Apple 目标共用一台 ARM64 macOS runner，其他任务使用 Linux 或 Windows。
+3. **消费与打包。** reader 使用固定版本 SDK。writer 和 signature 分别复用 scoop.graphics 与 scoop.crypto 的匹配头文件和库。
+4. **平台验证。** Linux x86_64 和 ARM64 跑无窗口读写、文字与像素差分，Windows x64 另查工具链和路径。已有 Apple 开发机补测 PDFKit、触控和设备绘制，必要时集中手动验证。iOS、鸿蒙、Wasm 和其余 ABI 各自验证链接、内存、线程及可分发性。Wasm 还需核对内存模型、异常模式、SIMD、字体、浏览器主线程阻塞与包体。发布计划对所有平台包检查同一份 SDK 目标集合。
+5. **发布顺序。** 先发布公共值包。writer 与 reader 按各自依赖独立发布，`scoop.pdf.ui`、`scoop.pdf.remote` 和 `scoop.pdf.signature` 等 reader 与 `scoop.ui` 对应版本可获取后再发布。`scoop.pdf.layout` 另需 writer、`scoop.text.layout` 和 `scoop.text.layout.skia` 的对应版本。每个 Cone 均先验证候选包，再合并并等待该提交的主线 CI，通过后使用 `scoop/<name>/v<version>` 标签。正式发布从空缓存回读源码包、目标包与版本详情并执行消费测试。禁止覆盖已有版本。
 
 ## 后续决策
 
 | 证据或需求 | 下一步 |
 | --- | --- |
 | PDFium 与现有 Skia/HarfBuzz 链接冲突 | 在支持仓库隔离符号或采用平台允许的独立原生模块。禁止通过调整链接顺序消除表面错误。 |
-| 阅读顺序不满足多栏或竖排要求 | 增加标记结构或阅读顺序策略，保留后端原投影。更换投影必须更换位置身份。 |
+| 阅读顺序不满足多栏或竖排要求 | [多栏与竖排](reading-order.md)可按打开会话选择。默认保留原生顺序，进一步的结构证据仍须保留来源编号。 |
 | 高级排版新增片段或字体能力 | 更新 `scoop.pdf.layout` 的来源和绘制适配，用 P16 的绕图、跨栏与回退用例确认兼容。保持 writer 基础接口独立。 |
-| 需要远程阅读 | 本地文件已支持随机读取和短读错误。远程输入另需超时、一致性、线性化文件、区间缓存和关闭时序的合同与测试。 |
-| 需要读取链接、书签和交互式批注 | 当前已支持逐页检索、绘制静态注释外观，以及写入链接和目标。读取端还需只读目标和宿主决定的跳转动作。外观、交互与可保存的修改分别设计。 |
+| 远程阅读 | 已接入分段读取、强版本校验、完整响应回退和超时，参阅 [HTTP 路径](../src/scoop.pdf.remote/README.md)。 |
+| 书签、链接和批注 | 已提供读取与交互、保存接口，参阅[验收示例](preview.md)。 |
 | 需要扫描识别或可访问 PDF | OCR 结果作为独立投影。已实现的结构树、阅读顺序、替代文字与语言标注还要连同实际字体嵌入、ActualText 和阅读器行为独立验证，另建合规计划。 |
