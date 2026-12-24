@@ -274,3 +274,50 @@ private class PageBoxTests {
         }
     }
 }
+
+// Red appearance reused across two annotations and two AcroForm widgets.
+// PRINT and NOVIEW must independently control screen and printed output.
+private fun printSample(): Array<Byte> {
+    val ink = "1 0 0 rg 0 0 10 10 re f"
+    return encodeFixture(
+        [
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 80 20] /Resources <<>> /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [5 5 15 15] /F 0 /AP << /N 8 0 R >> >>",
+            "<< /Type /Annot /Subtype /Square /Rect [25 5 35 15] /F 36 /AP << /N 8 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (screen) /Rect [45 5 55 15] /P 3 0 R /F 0 /AP << /N 8 0 R >> >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (paper) /Rect [65 5 75 15] /P 3 0 R /F 36 /AP << /N 8 0 R >> >>",
+            f"<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Resources <<>> /Length ${
+                ink.byteLength
+            } >>\nstream\n${ink}\nendstream"
+        ]
+    )
+}
+
+@Test
+private class PrintVisibilityTests {
+    @Test
+    fun printVisibilityAndTileOverlapLeaveScreenUnchanged() {
+        openPdf(printSample())
+            .use { doc ->
+                val view = PdfRenderRequest(1.0, annotations = true)
+                val paper = view.{print: true}
+                for (request in [view, paper, view]) {
+                    val raster = doc.render(0L, request)
+                    for (x in [10L, 30L, 50L, 70L]) {
+                        val visible = (x == 30L || x == 70L) == request.print
+                        val at = 10L * raster.rowBytes + x * 4L
+                        assertEquals(if (visible) 0 else 255, raster.pixels[at].toInt() and 255)
+                        assertEquals(255.toByte(), raster.pixels[at + 2L])
+                    }
+                }
+                val strip = paper.{region: Some(PdfPixelRect(0, 9, 80, 2))}
+                val tile = doc.renderTile(0L, strip)
+                assertEquals(PdfPixelRect(0, 2, 80, 2), tile.source)
+                assertEquals(0.toByte(), tile.raster.pixels[2L * tile.raster.rowBytes + 70L * 4L])
+                val without = doc.render(0L, paper.{annotations: false})
+                assertEquals(255.toByte(), without.pixels[10L * without.rowBytes + 70L * 4L])
+            }
+    }
+}

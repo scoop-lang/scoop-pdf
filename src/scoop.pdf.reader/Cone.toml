@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.reader"
-version = "0.1.1"
+version = "0.1.2"
 kind = "library"
 description = "用 PDFium 读取页面、渲染瓦片、命中与提取跨页文字"
 categories = ["graphics", "text"]
@@ -30,6 +30,10 @@ supported-targets = [
 
 [[sources]]
 path = "src"
+
+[[sources]]
+path = "platform/windows"
+when = { os = "windows" }
 
 [[sources]]
 path = "platform/native"

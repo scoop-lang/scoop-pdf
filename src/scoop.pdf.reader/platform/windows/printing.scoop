@@ -1,0 +1,67 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+@Extern(name = "scoop_pdf_print_hdc")
+private fun printHdc(
+    source: Ptr<Unit>,
+    index: Int,
+    dc: Ptr<Unit>,
+    x: Int,
+    y: Int,
+    width: Int,
+    height: Int,
+    annotations: Boolean
+): Int
+
+/**
+ * Draws into an exclusively borrowed, already started printer DC on this document's owner thread.
+ * The caller owns StartPage/EndPage, the DC, and the job. False means nothing was drawn and
+ * printable bitmap strips may be used. After any exception abort the job instead of retrying.
+ */
+@Unsafe
+public fun PdfDocument.tryPrintPageToHdc(
+    index: Long,
+    hdc: Ptr<Unit>,
+    destination: PdfPixelRect,
+    annotations: Boolean = true,
+    cancellation: PdfCancellation? = None
+): Boolean {
+    val source = printSource(index, annotations, cancellation)
+    val r = destination
+    if (r.width <=
+        0 ||
+        r.height <=
+        0 ||
+        r.x >
+        Int.MAX_VALUE -
+        r.width ||
+        r.y >
+        Int.MAX_VALUE -
+        r.height
+    )
+        invalid("invalid printer rectangle")
+    // PDFium may allocate a whole-page temporary on some Windows driver paths.
+    val pixels = r.width.toLong() * r.height.toLong()
+    if (r.width >
+        16777216 ||
+        r.height >
+        16777216 ||
+        pixels >
+        limits.maxPixels ||
+        pixels >
+        limits.maxBitmapBytes /
+        4L ||
+        pixels >
+        Int.MAX_VALUE.toLong() /
+        4L
+    )
+        return false
+    checkCancellation(cancellation)
+    val status = printHdc(source, index.toInt(), hdc, r.x, r.y, r.width, r.height, annotations)
+    checkInput(source, Some(index))
+    if (status < 0)
+        throw PdfException(PdfError.PageFailure, "draw PDF into printer DC", Some(index))
+    checkCancellation(cancellation)
+    return status > 0
+}

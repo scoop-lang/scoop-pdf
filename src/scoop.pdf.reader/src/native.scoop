@@ -61,6 +61,9 @@ internal fun countPages(doc: Ptr<Unit>): Int
 @Extern(name = "scoop_pdf_permissions")
 internal fun permissionsOf(doc: Ptr<Unit>): Long
 
+@Extern(name = "scoop_pdf_security_revision")
+internal fun securityRevision(doc: Ptr<Unit>): Int
+
 @Extern(name = "scoop_pdf_metadata")
 internal fun getMetadata(doc: Ptr<Unit>, key: Int, data: Ptr<Byte>, count: Long): Long
 
@@ -75,6 +78,7 @@ internal fun renderPage(
     height: Int,
     matrix: NativeMatrix,
     annotations: Boolean,
+    print: Boolean,
     stride: Int,
     data: Ptr<Byte>,
     size: Long

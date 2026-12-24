@@ -226,9 +226,46 @@ int64_t scoop_pdf_edit_select(Session* s, int page, int index, const int* indice
 }
 } // extern "C"
 
-void scoop_pdf::drawWidgets(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_BITMAP bitmap,
-                            const FS_MATRIX& transform) {
-    if (FPDF_GetFormType(doc) != FORMTYPE_ACRO_FORM) return;
+namespace {
+// FFLDraw paints screen widgets even when its caller passes FPDF_PRINTING.
+// Temporarily select printable widgets under the PDFium gate. Revert their
+// in-memory flags before the page is released, including on allocation failure.
+struct PrintWidgets {
+    struct Change {
+        Annotation widget;
+        int flags;
+    };
+    std::vector<Change> changes;
+
+    bool select(FPDF_PAGE page) {
+        const int count = FPDFPage_GetAnnotCount(page);
+        if (count < 0) return false;
+        for (int i = 0; i < count; ++i) {
+            Annotation widget(FPDFPage_GetAnnot(page, i));
+            if (!widget) return false;
+            if (FPDFAnnot_GetSubtype(widget.get()) != FPDF_ANNOT_WIDGET) continue;
+            const int flags = FPDFAnnot_GetFlags(widget.get());
+            if (flags < 0) return false;
+            const int visible = (flags & FPDF_ANNOT_FLAG_PRINT)
+                ? (flags & ~FPDF_ANNOT_FLAG_NOVIEW) : (flags | FPDF_ANNOT_FLAG_HIDDEN);
+            if (flags == visible) continue;
+            changes.push_back({std::move(widget), flags});
+            if (!FPDFAnnot_SetFlags(changes.back().widget.get(), visible)) return false;
+        }
+        return true;
+    }
+
+    ~PrintWidgets() {
+        for (auto& change : changes)
+            FPDFAnnot_SetFlags(change.widget.get(), change.flags);
+    }
+};
+}  // namespace
+
+bool scoop_pdf::drawWidgets(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_BITMAP bitmap,
+                            const FS_MATRIX& transform, bool printing) {
+    const int type = FPDF_GetFormType(doc);
+    if (type != FORMTYPE_ACRO_FORM) return !printing || type == FORMTYPE_NONE;
     // FFLDraw accepts an integer viewport and a quarter turn. Transform
     // already-rotated page corners, preserving negative offsets for tiles.
     const double w = FPDF_GetPageWidthF(page), h = FPDF_GetPageHeightF(page);
@@ -239,10 +276,18 @@ void scoop_pdf::drawWidgets(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_BITMAP bitma
     const double width = std::abs(a) + std::abs(c), height = std::abs(b) + std::abs(d);
     constexpr double bound = INT32_MAX / 2;
     if (!(std::abs(x) <= bound && std::abs(y) <= bound &&
-          width > 0 && width <= bound && height > 0 && height <= bound)) return;
+          width > 0 && width <= bound && height > 0 && height <= bound)) return !printing;
     const int turn = a > 0 ? 0 : b > 0 ? 1 : a < 0 ? 2 : 3;
-    FormView view(doc, page, -1);
-    if (!view.form) return;
-    FPDF_FFLDraw(view.form, bitmap, page, std::lround(x), std::lround(y),
-                 std::max(1L, std::lround(width)), std::max(1L, std::lround(height)), turn, 0);
+    try {
+        PrintWidgets selection;
+        if (printing && !selection.select(page)) return false;
+        FormView view(doc, page, -1);
+        if (!view.form) return !printing;
+        FPDF_FFLDraw(view.form, bitmap, page, std::lround(x), std::lround(y),
+                     std::max(1L, std::lround(width)), std::max(1L, std::lround(height)),
+                     turn, printing ? FPDF_PRINTING : 0);
+        return true;
+    } catch (...) {
+        return false;
+    }
 }

@@ -34,9 +34,24 @@ openPdf(bytes).use { doc ->
 - 页号从 0 开始，PDF 用户坐标通过 `page.pagePoint(x,y)` 转为含固有旋转和裁剪的左上原点坐标。`page.userPoint(p)` 执行逆变换。额外旋转使用 `PdfRenderRequest.turn`，`region` 为旋转后整页像素坐标中的半开矩形。
 - `textPage.position(offset)` 接受页内 UTF-8 扩展字素边界。`hitTest`、`rangeAt`、`quads`、`caret` 和 `slice` 只读快照。默认按 PDFium 的原生记录顺序保留文字，将 CRLF 和 CR 归一为 LF。无法可靠映射的项标记为 `Partial`。扫描页没有文字层时返回 `Empty`。
 - `doc.copy(PdfRange(a,b))` 每经过一个页边界插入一个 LF。`doc.readRange(...)` 额外返回 `hasContent`，允许 UI 在全选空页时保留剪贴板。必须传入同一个文档中正序排列的端点。
-- 通过 `PdfOpenOptions.permissions` 可进一步限制 `extractText / copy / accessibility / print`。禁止提取会同时禁用复制。若仅禁止复制，`textPage` 仍会把原文交给调用者，宿主要按需要禁用提取。首版不提供专用无障碍读取通道或打印入口。
+- 通过 `PdfOpenOptions.permissions` 可进一步限制 `extractText / copy / accessibility / print`。禁止提取会同时禁用复制。若仅禁止复制，`textPage` 仍会把原文交给调用者，宿主要按需要禁用提取。仅无障碍读取的专用通道尚未开放。
 - 文字几何来自原生包围框、字符矩阵和局部基线。相同边界的连字仍有多个逻辑停靠点，缺少内部几何时点击只落在两端。复杂旋转、竖排、双向和多栏内容的顺序或形状可能近似，阅读端不会通过重新排版修复文件中的文字层。PDFium 对缺失与空的 Info 字段使用相同结果，均读作 None。
 - 读入限额防止无界创建输入副本、像素和正文快照。它们无法限制 PDFium 内部全部分配，处理不受信任的输入时建议在单独进程内处理。
+
+## 打印绘制
+
+`doc.permissions.print` 为基本许可。需要向队列发送原始 PDF 或绘制到设备时，请先检查 `doc.highQualityPrint`。它同时考虑当前打开身份、安全处理器修订和宿主权限。只允许低质量输出的文件仍可预览，打印绘制返回 `PdfError.PermissionDenied`。
+
+```scoop
+val request = PdfRenderRequest(600.0 / 72.0, annotations = true, print = true)
+val bounds = doc.pageInfo(0L).pixelBounds(request)
+val first = PdfPixelRect(0, 0, bounds.width, if (bounds.height > 256) 256 else bounds.height)
+val strip = doc.renderTile(0L, request.{region: Some(first)})
+```
+
+`print = true` 使用 PDFium 的打印可见性。启用批注时，仅输出适合打印的批注和表单控件。按 `strip.source` 输出核心区域，下一条从 `strip.core.y + strip.core.height` 开始。区域宽度、外扩和行距仍受读入限额约束。
+
+Windows 的 `@Unsafe doc.tryPrintPageToHdc(index, hdc, destination)` 同步借用有效的打印机 HDC。调用者须独占该句柄并已调用 StartPage。透明页、表单或整页缓冲超限时，函数可在落笔前返回 false，允许使用上述条带路径。返回 true 后不要重复绘制，发生异常时应中止作业。reader 不打开打印机、创建任务或释放 HDC。
 
 ## 阅读顺序和可见性
 

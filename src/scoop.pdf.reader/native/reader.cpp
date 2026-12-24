@@ -1,6 +1,7 @@
 #include "reader_state.h"
 #include <pdfium/fpdf_doc.h>
 #include <pdfium/fpdf_edit.h>
+#include <pdfium/fpdf_formfill.h>
 #include <pdfium/fpdf_text.h>
 #include <pdfium/fpdf_transformpage.h>
 #include <cstring>
@@ -230,6 +231,11 @@ int64_t scoop_pdf_permissions(Document* doc) {
     return static_cast<int64_t>(FPDF_GetDocPermissions(doc->handle));
 }
 
+int32_t scoop_pdf_security_revision(Document* doc) {
+    std::lock_guard<std::mutex> lock(gate);
+    return FPDF_GetSecurityHandlerRevision(doc->handle);
+}
+
 int64_t scoop_pdf_metadata(Document* doc, int32_t field, void* buffer, int64_t length) {
     const char* tags[] = {"Title", "Author", "Subject", "Keywords", "Creator"};
     if (field < 0 || field >= 5 || length > 0x7fffffff) return -1;
@@ -262,7 +268,8 @@ PageInfo scoop_pdf_page_info(Document* doc, int32_t index) {
 // The initial transform of RenderPageBitmapWithMatrix includes the intrinsic
 // crop and page rotation. Only apply display rotation, scale and tile offset.
 bool scoop_pdf_render(Document* doc, int32_t index, int32_t width, int32_t height,
-                      FS_MATRIX transform, bool annotations, int32_t stride, void* dest, int64_t size) {
+                      FS_MATRIX transform, bool annotations, bool printing, int32_t stride,
+                      void* dest, int64_t size) {
     if (width <= 0 || height <= 0 || width > INT32_MAX / 4 ||
         stride < width * 4 || (stride & 3) || static_cast<int64_t>(stride) * height != size) return false;
     std::memset(dest, 255, static_cast<size_t>(size));
@@ -273,9 +280,12 @@ bool scoop_pdf_render(Document* doc, int32_t index, int32_t width, int32_t heigh
         FPDF_BITMAP bitmap = FPDFBitmap_CreateEx(width, height, 4, dest, stride);
         if (!bitmap) return false;
         const FS_RECTF clip{0, 0, static_cast<float>(width), static_cast<float>(height)};
-        FPDF_RenderPageBitmapWithMatrix(bitmap, p.page, &transform, &clip, annotations ? 1 : 0);
-        if (annotations) scoop_pdf::drawWidgets(doc->handle, p.page, bitmap, transform);
+        int flags = annotations ? FPDF_ANNOT : 0;
+        if (printing) flags |= FPDF_PRINTING | FPDF_RENDER_LIMITEDIMAGECACHE;
+        FPDF_RenderPageBitmapWithMatrix(bitmap, p.page, &transform, &clip, flags);
+        bool ok = !annotations || scoop_pdf::drawWidgets(doc->handle, p.page, bitmap, transform, printing);
         FPDFBitmap_Destroy(bitmap);
+        if (!ok) return false;
     }
     auto* pixels = static_cast<uint8_t*>(dest);
     for (int y = 0; y < height; ++y) {
@@ -285,6 +295,26 @@ bool scoop_pdf_render(Document* doc, int32_t index, int32_t width, int32_t heigh
     }
     return true;
 }
+
+#if defined(_WIN32)
+// 0 requests a bitmap fallback before the first draw. A negative result may
+// follow a partial draw and must abort the job, never trigger a second draw.
+int32_t scoop_pdf_print_hdc(Document* doc, int32_t index, HDC dc, int32_t x, int32_t y,
+                           int32_t width, int32_t height, bool annotations) {
+    if (!dc || GetDeviceCaps(dc, TECHNOLOGY) != DT_RASPRINTER) return -1;
+    std::lock_guard<std::mutex> lock(gate);
+    Page p(doc, index);
+    if (!p.page) return -1;
+    if (FPDFPage_HasTransparency(p.page) ||
+        (annotations && FPDF_GetFormType(doc->handle) != FORMTYPE_NONE)) return 0;
+    const int saved = SaveDC(dc);
+    if (!saved) return -1;
+    const int flags = FPDF_PRINTING | FPDF_RENDER_LIMITEDIMAGECACHE |
+                      (annotations ? FPDF_ANNOT : 0);
+    const bool drawn = FPDF_RenderPage(dc, p.page, x, y, width, height, 0, flags) != 0;
+    return RestoreDC(dc, saved) && drawn ? 1 : -1;
+}
+#endif
 
 Text* scoop_pdf_text(Document* doc, int32_t index, int64_t limit) {
     std::lock_guard<std::mutex> lock(gate);

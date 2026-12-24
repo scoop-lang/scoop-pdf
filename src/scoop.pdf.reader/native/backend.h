@@ -20,6 +20,6 @@ namespace scoop_pdf {
 // under this mutex. initialize() is called with the lock already held.
 extern std::mutex gate;
 void initialize();
-void drawWidgets(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_BITMAP bitmap,
-                 const FS_MATRIX& transform);
+bool drawWidgets(FPDF_DOCUMENT doc, FPDF_PAGE page, FPDF_BITMAP bitmap,
+                 const FS_MATRIX& transform, bool printing);
 }  // namespace scoop_pdf
