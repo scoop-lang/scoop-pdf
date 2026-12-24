@@ -15,6 +15,12 @@
 - 选字、移动、检索和复制共用一份[投影](../src/scoop.pdf.reader/src/projection.scoop)。可选的多栏、竖排和明确不绘制文字筛选只改变投影，保留原生来源。几何推断和证据不足时的回退见[阅读顺序复核](reading-order.md)。
 - [视图](../src/scoop.pdf.ui/src/view.scoop)在替换文档时撤销旧工作，用会话与请求标记拒绝迟到的文字或瓦片。区间来源不因准备全选而提前读末页。原生队列由所属工作线程使用文档，[Web 队列](../src/scoop.pdf.ui/platform/wasm/worker.scoop)每次接受一个任务，交互可排在后续低优先级任务之前。单个原生调用不能被抢占。
 
+## 预览窗口刷新
+
+- [页面绘制](../src/scoop.pdf.ui/src/view.scoop)只使用驻留瓦片，缺页时先画纸张。渲染在[原生工作线程](../src/scoop.pdf.ui/platform/native/worker.scoop)出队后执行，执行期间不持有任务队列锁。[预览侧栏](../examples/preview/src/sidebar.scoop)在换页或卸载时取消自己的缩略图请求。[窗口任务](../examples/preview/src/worker.scoop)投递到主线程后再检查挂载状态和取消标记。
+- 后台读取选区的回调可能在已请求的刷新之前修改搜索框。旧版未聚焦的文本框会在组件重建前复用空文本布局，再把新光标偏移 4 映射到空字符串。[上游修复](https://github.com/scoop-lang/scoop-ui/pull/34)让每个显示该模型的编辑器在修改时同步使旧测量失效。示例要求 `scoop.ui` 0.1.6，保留 UTF-8 边界检查和异步交付。
+- [窗口自检](../examples/preview/src/acceptance.scoop)按帧推进并记录所处阶段，捕获诊断后继续抛出错误。Linux 桌面验收在同一作业中运行三次独立进程，每次都要通过。
+
 ## 远程输入
 
 [读取协议](../src/scoop.pdf.reader/src/range.scoop)与[区间缓存](../src/scoop.pdf.reader/native/range.cpp)交替工作。PDFium 先给出缺少的块，退出原生调用后才让宿主取数。读到准确长度后才提交，传输期间禁止重入或关闭同一文档。审核时将密码的字节借用移到实际打开调用，避免借用跨越网络等待。取消检查同时覆盖文档和单次操作，已取消操作不提交在途块。

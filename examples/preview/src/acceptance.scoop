@@ -44,6 +44,7 @@ internal class Acceptance {
                                             "反向跨页选择"
                                         )
                                         step = Step.Search
+                                        owner.launch.checkStage = "写入搜索词"
                                         owner.search.replaceAll("tide")
                                         owner.find()
                                     }

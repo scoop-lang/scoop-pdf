@@ -12,7 +12,7 @@ path = "src"
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
 "scoop:scoop.platform" = "0.1.0"
-"scoop:scoop.graphics" = "0.1.8"
+"scoop:scoop.graphics" = "0.1.9"
 "scoop:scoop.graphics.text" = "0.1.7"
 "scoop:scoop.pdf" = "0.1.1"
 "scoop:scoop.pdf.writer" = "0.1.2"
