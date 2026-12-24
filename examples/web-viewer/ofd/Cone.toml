@@ -1,0 +1,31 @@
+schema = 1
+
+[cone]
+group = "scoop.examples"
+name = "web-ofd-converter"
+version = "0.1.0"
+kind = "executable"
+supported-targets = ["wasm32-unknown-wasmgc"]
+
+[[sources]]
+path = "src"
+
+[native]
+c_flags = ["-Wall", "-Wextra", "-Werror", "-Wno-unused-parameter"]
+
+[[native.sources]]
+path = "native/transfer.c"
+
+[dependencies]
+"scoop:scoop.core" = "0.1.0"
+"scoop:scoop.archive" = "0.1.0"
+"scoop:scoop.archive.zip" = "0.1.0"
+"scoop:scoop.std" = "0.1.2"
+"scoop:scoop.graphics.text" = "0.1.7"
+"scoop:scoop.platform" = "0.1.6"
+"scoop:scoop.office.ofd" = "0.1.0"
+"scoop:scoop.pdf" = "0.1.1"
+"scoop:scoop.pdf.writer" = "0.1.2"
+
+[registry]
+default = "https://registry.scoop-lang.org/"

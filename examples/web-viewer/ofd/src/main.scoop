@@ -1,0 +1,87 @@
+package scoop.examples.webofd
+
+import scoop.archive.*
+import scoop.archive.zip.ZipReadOptions
+import scoop.office.ofd.*
+import scoop.graphics.text.FontCollection
+import scoop.pdf.*
+import scoop.pdf.writer.PdfWriteOptions
+import scoop.platform.resources.resourceBytes
+
+@Extern(name = "ofd_attach")
+private fun attach()
+
+@Extern(name = "ofd_deliver")
+private fun deliver(bytes: Ptr<Byte>, size: Int, warnings: Int, diagnostics: Int)
+
+// Bounds for the browser's Wasm heap belong here, outside scoop.office.ofd.
+private val documentBytes = 100L * 1024L * 1024L
+
+private val expandedBytes = 128L * 1024L * 1024L
+
+private val archive = ZipReadOptions(
+    maxArchiveBytes = documentBytes,
+    limits = ArchiveLimits(
+        maxEntries = 16384L,
+        maxEntryBytes = expandedBytes,
+        maxTotalBytes = expandedBytes
+    )
+)
+
+// On Wasm GC a borrow copies the whole array to linear memory. Keep one
+// borrow alive for the ZIP reader's nested 8 KiB reads. Its pointer never
+// escapes and the storage is released before loading fonts or writing PDF.
+private fun readPackage(bytes: Array<Byte>): OfdDocument {
+    @Unsafe {
+        return bytes.withDataPointer<Byte, OfdDocument> { _, _ -> openOfd(bytes, archive) }
+    }
+}
+
+private class Report {
+    var warnings = 0
+}
+
+/** One input per worker. Share the reader's CJK font URL, never a host font or PDFium handle. */
+fun main(): Int {
+    @Unsafe {
+        attach()
+    }
+    val report = Report()
+    try {
+        val document = readPackage(resourceBytes("input.ofd"))
+        val output = FontCollection(false)
+            .use { fonts ->
+                fonts.register(resourceBytes("font.otf"), "Viewer CJK")
+                document
+                    .toPdf(
+                        OfdOptions(
+                            fonts = Some(fonts),
+                            fallbackFamilies = ["Viewer CJK"],
+                            pdf = PdfWriteOptions(maxOutputBytes = documentBytes),
+                            onWarning = { _ -> report.warnings += 1 }
+                        )
+                    )
+            }
+        @Unsafe {
+            output
+                .bytes
+                .withDataPointer { pointer, count ->
+                    @Unsafe {
+                        deliver(
+                            pointer,
+                            count.toInt(),
+                            report.warnings,
+                            output.diagnostics.size.toInt()
+                        )
+                    }
+                }
+        }
+        return 0
+    } catch (error: ArchiveException) {
+        return if (error.kind == ArchiveFailureKind.LimitExceeded) 2 else 1
+    } catch (error: PdfException) {
+        return if (error.kind == PdfError.LimitExceeded) 2 else 1
+    } catch (_: Exception) {
+        return 1
+    }
+}

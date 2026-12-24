@@ -41,7 +41,7 @@ jobs:
       - name: Build from published Cones and run the linked engine
         working-directory: examples/web-viewer
         run: |
-          scoop fmt --check src/*.scoop
+          scoop fmt --check src/*.scoop ofd/src/*.scoop
           for file in web/*.mjs; do node --check "$file"; done
           python build.py "$RUNNER_TEMP/site"
           python publish.py "$RUNNER_TEMP/site"

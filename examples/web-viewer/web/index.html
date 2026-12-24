@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light">
-  <title>Scoop PDF 阅读器</title>
+  <title>Scoop PDF · PDF 与 OFD 阅读器</title>
   <link rel="icon" type="image/svg+xml" href="./mark.svg">
   <link rel="stylesheet" href="./viewer.css">
   <script type="module" src="./viewer.mjs"></script>
@@ -14,7 +14,7 @@
     <div class="identity">
       <button id="sidebar-toggle" class="icon" aria-controls="sidebar" aria-expanded="true" aria-label="切换侧栏" data-icon="sidebar"></button>
       <span class="divider"></span>
-      <img src="./mark.svg" alt="PDF" width="28" height="32">
+      <img id="format" src="./mark.svg" alt="PDF" width="28" height="32">
       <button id="doc" popovertarget="file-menu" title="文稿选项">
         <span id="name" dir="auto">潮汐手记.pdf</span><i data-icon="down"></i>
       </button>
@@ -39,8 +39,8 @@
     <div class="actions">
       <button id="find" class="icon" aria-label="查找文字" aria-controls="search" aria-expanded="false" data-icon="search" disabled></button>
       <button id="download" class="icon" aria-label="下载原文稿" data-icon="download" disabled></button>
-      <button id="open" disabled><i data-icon="folder"></i>打开<span>文件</span></button>
-      <input id="file" type="file" accept="application/pdf,.pdf" hidden>
+      <button id="open" title="打开 PDF 或 OFD" aria-label="打开 PDF 或 OFD" disabled><i data-icon="folder"></i>打开<span> PDF / OFD</span></button>
+      <input id="file" type="file" accept=".pdf,.ofd,application/pdf,application/ofd,application/vnd.ofd" hidden>
     </div>
   </header>
 
@@ -54,7 +54,7 @@
       <nav id="outline" aria-label="目录" hidden></nav>
     </aside>
     <button id="shade" aria-label="收起侧栏" tabindex="-1"></button>
-    <section id="reader" aria-label="PDF 阅读区" tabindex="0">
+    <section id="reader" aria-label="文稿阅读区" tabindex="0">
       <div id="stack"></div>
     </section>
     <section id="search" aria-label="文档内查找" hidden>
@@ -65,17 +65,22 @@
       <button id="after" class="icon" aria-label="下一个匹配项" data-icon="down"></button>
       <button id="cancel" class="icon" aria-label="关闭查找" data-icon="x"></button>
     </section>
-    <div id="loading" role="status"><i class="spinner"></i><span>正在加载阅读器…</span></div>
-    <div id="drop" hidden>松开以打开 PDF</div>
+    <div id="loading" role="status">
+      <i class="spinner"></i><span>正在加载阅读器…</span>
+      <button id="stop-ofd" hidden>取消</button>
+    </div>
+    <div id="drop" hidden>松开以打开 PDF 或 OFD</div>
     <div id="notice" role="status" hidden></div>
     <button id="copy" hidden><i data-icon="copy"></i>复制文字</button>
   </main>
 
   <div id="file-menu" popover>
-    <button id="sample"><i data-icon="sample"></i>打开示例文稿</button>
+    <button id="sample"><i data-icon="sample"></i>打开 PDF 示例</button>
+    <button id="sample-ofd"><i data-icon="sample"></i>打开 OFD 示例</button>
     <button id="save"><i data-icon="download"></i>下载原文稿</button>
     <a href="./licenses/index.html" target="_blank" rel="noopener"><i data-icon="info"></i>关于 Scoop PDF</a>
-    <small>本地文件仅在浏览器内处理</small>
+    <small id="ofd-info" hidden></small>
+    <small>仅在浏览器内处理 · 每份最多 100 MiB</small>
   </div>
   <div id="zoom-menu" popover>
     <button data-scale="page">适合页面</button>

@@ -2,7 +2,7 @@
 
 阅读、编辑和生成 PDF。先试[预览应用](docs/preview.md)，内置三页中文文稿，可直接检查导航、搜索、选择、批注、表单、页面操作和保存。
 
-[在浏览器中打开 PDF 阅读器](https://registry.scoop-lang.org/artifacts/pdf-viewer/index.html)，可直接试读《潮汐手记》或拖入本地文件。文稿留在浏览器内。[Web 示例与独立发布流程](examples/web-viewer/README.md)说明了构建方法、浏览器要求和限制。
+[在浏览器中预览 PDF 和 OFD](https://registry.scoop-lang.org/artifacts/pdf-viewer/index.html)，可试读《潮汐手记》或从文稿菜单打开《近岸潮位观测单》。拖入本地文件即可预览，网页接受最大 100 MiB 的文件。文稿留在浏览器内。[Web 示例与独立发布流程](examples/web-viewer/README.md)说明了构建方法、浏览器要求和限制。
 
 ## 选包
 

@@ -3,8 +3,10 @@ import { PdfQueue } from "./queue.mjs";
 import { Pages } from "./pages.mjs";
 import { Selection } from "./selection.mjs";
 import { Find } from "./search.mjs";
+import { isOfd, prepareOfd, sample } from "./documents.mjs";
 
 const $ = id => document.getElementById(id);
+const maxFileBytes = 100 * 1024 * 1024;
 installIcons();
 
 let toast, failed = false, loading = false, file, epoch = 0;
@@ -93,32 +95,52 @@ async function password(retry) {
   return dialog.returnValue === "ok" ? key : null;
 }
 
-async function open(input) {
+async function openPdf(input, data, converted) {
+  let key = "", retry = false;
+  while (true) {
+    const result = await engine.request("open", 0, { kind: "open", data, text: key });
+    if (!result || result.value !== -3 || converted) return result;
+    key = await password(retry);
+    if (key === null) return null;
+    retry = true;
+    // The previous buffer was transferred to the worker.
+    data = new Uint8Array(await input.arrayBuffer());
+  }
+}
+
+async function open(input, example = "pdf") {
   if (loading || failed) return;
   loading = true;
+  clearTimeout(toast);
+  $("notice").hidden = true;
+  $("notice").textContent = "";
+  const label = $("loading").querySelector("span");
+  label.textContent = file ? "正在读取文稿…" : "正在加载阅读器…";
   $("open").disabled = true;
   $("loading").hidden = false;
   try {
-    if (!input) {
-      const response = await fetch(new URL("./guide.pdf", import.meta.url));
-      if (!response.ok) throw new Error();
-      input = new File([await response.blob()], "潮汐手记.pdf", { type: "application/pdf" });
-    }
-    if (!input.size || input.size > 64 * 1024 * 1024) return notice("请选择 64 MB 以内的非空 PDF");
+    if (!input) input = await sample(example);
+    if (!input.size || input.size > maxFileBytes)
+      return notice("请选择 100 MiB 以内的非空 PDF 或 OFD 文件");
+    let data = new Uint8Array(await input.arrayBuffer());
     if (failed) return;
-    $("loading").querySelector("span").textContent = "正在打开文稿…";
-    let key = "", result, retry = false;
-    do {
-      const data = new Uint8Array(await input.arrayBuffer());
-      result = await engine.request("open", 0, { kind: "open", data, text: key });
-      if (!result) return;
-      if (result.value !== -3) break;
-      key = await password(retry);
-      if (key === null) return;
-      retry = true;
-    } while (true);
+    const ofd = isOfd(input, data);
+    let partial = false;
+    if (ofd) {
+      label.textContent = "正在转换 OFD…";
+      const result = await prepareOfd(data, $("stop-ofd"));
+      if (failed || result.error === "cancelled") return;
+      if (result.error === "limit") return notice("OFD 解压内容或转换结果超出阅读器限制");
+      if (result.error === "runtime") return notice("无法加载 OFD 转换器，请稍后重试");
+      if (!result.data) return notice("无法预览，请检查 OFD 文件");
+      partial = result.warnings > 0 || result.diagnostics > 0;
+      data = result.data;
+    }
+    label.textContent = "正在打开文稿…";
+    const result = await openPdf(input, data, ofd);
+    if (!result) return;
     if (result.value < 0) {
-      notice(result.value === -4 ? "文稿超出阅读器的处理限制" : "无法打开文稿，请检查 PDF 文件");
+      notice(result.value === -4 ? "文稿超出阅读器的处理限制" : "无法打开文稿，请检查文件");
       return;
     }
 
@@ -128,6 +150,12 @@ async function open(input) {
     selection.clear();
     find.close();
     file = input;
+    $("format").src = new URL(ofd ? "./ofd.svg" : "./mark.svg", import.meta.url);
+    $("format").alt = ofd ? "OFD" : "PDF";
+    $("ofd-info").hidden = !ofd;
+    $("ofd-info").textContent = partial
+      ? "部分内容未能还原。OFD 仅预览页面外观，不显示签章和附件。"
+      : "OFD 仅预览页面外观，不显示签章和附件。";
     $("name").textContent = input.name;
     document.title = input.name + " · Scoop PDF";
     $("count").textContent = result.pages;
@@ -142,7 +170,8 @@ async function open(input) {
     const ticket = epoch;
     requestAnimationFrame(() => { if (ticket === epoch) loadOutline(ticket); });
     view.reader.focus({ preventScroll: true });
-    if (!result.extract) notice("此文稿限制提取文字");
+    if (partial) notice("部分 OFD 内容未能还原");
+    else if (!result.extract) notice("此文稿限制提取文字");
   } catch {
     notice("无法读取文稿，请重新打开");
   } finally {
@@ -212,6 +241,7 @@ $("file").onchange = e => {
   e.target.value = "";
 };
 $("sample").onclick = () => open();
+$("sample-ofd").onclick = () => open(null, "ofd");
 $("save").onclick = $("download").onclick = download;
 $("save").disabled = true;
 
