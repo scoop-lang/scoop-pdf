@@ -5,6 +5,8 @@ members = [
     "src/scoop.pdf",
     "src/scoop.pdf.writer",
     "src/scoop.pdf.reader",
+    "src/scoop.pdf.signature",
+    "src/scoop.pdf.remote",
     "src/scoop.pdf.ui",
     "src/scoop.pdf.layout",
 ]

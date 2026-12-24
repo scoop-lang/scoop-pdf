@@ -1,0 +1,32 @@
+package scoop.pdf.remote
+
+import scoop.test.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.platform.env.environmentVariable
+
+@Test
+private class NetworkReader {
+    @Test
+    fun loopback() {
+        val root = environmentVariable("SCOOP_PDF_TEST_ORIGIN")?.decodeUtf8() ?: return
+        openRemotePdf(root + "/file", blockSize = 4096)
+            .use { doc ->
+                assertEquals(20L, doc.pageCount)
+                assertTrue(doc.textPage(0L).text != "")
+                assertTrue(doc.render(0L, PdfRenderRequest(0.5)).width > 0)
+            }
+        val create = remotePdfSource(root + "/snapshot", blockSize = 4096)
+        create().use { doc -> assertEquals(20L, doc.pageCount) }
+        create().use { doc -> assertTrue(doc.textPage(19L).text != "") }
+        assertTrue(downloadPdf(root + "/file").size > 4096L)
+        openRemotePdf(root + "/ignore").use { doc -> assertEquals(20L, doc.pageCount) }
+        openRemotePdf(root + "/weak", blockSize = 4096)
+            .use { doc -> assertEquals(20L, doc.pageCount) }
+        for (endpoint in ["/changed", "/truncated", "/wrong"]) {
+            assertFailsWith<Throwable> {
+                openRemotePdf(root + endpoint, blockSize = 4096).use { doc -> doc.metadata() }
+            }
+        }
+    }
+}

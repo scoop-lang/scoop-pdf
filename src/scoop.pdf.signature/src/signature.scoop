@@ -1,0 +1,56 @@
+package scoop.pdf.signature
+
+import scoop.pdf.reader.*
+
+/** The verifier identifies the signer only after checking the detached signature.
+ * Chain trust is independent of integrity and of later document revisions. */
+public struct PdfCmsCheck(
+    val valid: Boolean,
+    val trusted: Boolean = false,
+    val signer: String = ""
+)
+
+public struct PdfSignatureResult(
+    val valid: Boolean,
+    val trusted: Boolean,
+    val coversDocument: Boolean,
+    val signer: String,
+    val reason: String,
+    val revisionBytes: Long
+)
+
+/** A signing service, a hardware token and the native PEM adapter all consume
+ * the same exact bytes. The provider must return a detached DER CMS signature. */
+public fun signPdfWith(
+    bytes: Array<Byte>,
+    reason: String = "",
+    capacity: Int = 32768,
+    sign: (Array<Byte>) -> Array<Byte>
+): Array<Byte> {
+    val request = preparePdfSignature(bytes, reason, capacity)
+    return request.finish(sign(request.payload()))
+}
+
+/** The CMS buffer may include trailing PDF zero padding. Verify the signature
+ * against the supplied detached data and reject nonzero trailing content. */
+public fun verifyPdfSignaturesWith(
+    bytes: Array<Byte>,
+    verify: (Array<Byte>, Array<Byte>) -> PdfCmsCheck
+): Array<PdfSignatureResult> {
+    val fields = pdfSignatureFields(bytes)
+    val results = ArrayList<PdfSignatureResult>()
+    for (field in fields) {
+        val check = when (field.payload()) {
+            case Some(val payload) -> verify(payload, field.contents)
+            case None -> PdfCmsCheck(false)
+        }
+        results
+            .add(
+                PdfSignatureResult(
+                    check.valid, check.valid && check.trusted, field.coversDocument,
+                    if (check.valid) check.signer else "", field.reason, field.revisionBytes
+                )
+            )
+    }
+    return results.toArray()
+}
