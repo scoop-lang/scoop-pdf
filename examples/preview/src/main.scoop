@@ -1,0 +1,62 @@
+package scoop.examples.preview
+
+import scoop.ui.*
+import scoop.ui.style.ThemeSource
+import scoop.ui.style.macos.macosTheme
+import scoop.window.*
+
+internal class Launch(val input: String?, val selfTest: Boolean) {
+    var owner: Preview? = None
+    var passed = false
+
+    fun close() {
+        when (owner) {
+            case Some(val window) -> window.scope.dispatch { window.requestClose() }
+            case None -> Unit
+        }
+    }
+}
+
+fun main(args: Array<String>): Int {
+    if (args.size > 2L) {
+        println("scoop run examples/preview --release -- [document.pdf | --self-test]")
+        return 2
+    }
+    val test = args.size == 2L && args[1L] == "--self-test"
+    val launch = Launch(if (args.size == 2L && !test) Some(args[1L]) else None, test)
+    context(ThemeSource(macosTheme())) {
+        UiHost { host, active, event ->
+            when (event) {
+                case Resumed -> {
+                    val window = active
+                        .createWindow(
+                            windowAttributes {
+                                title = "PDF 预览"
+                                size = LogicalSize(1150.0, 862.0)
+                                constraints = WindowSizeConstraints(
+                                    min = Some(LogicalSize(886.0, 540.0))
+                                )
+                            }
+                        )
+                    useAppearance(window.observedTheme)
+                    host.attach(window, { mount -> Preview(launch, mount) })
+                }
+
+                case Window(_, WindowEvent.ThemeChanged(val theme)) -> useAppearance(theme)
+                case Window(_, WindowEvent.CloseRequested) -> launch.close()
+                case ExitRequested(_) -> launch.close()
+                else -> Unit
+            }
+        }
+            .use { host ->
+                Application(
+                    applicationOptions {
+                        applicationId = Some("org.scoop.examples.pdf-preview")
+                        lastWindowPolicy = LastWindowPolicy.Exit
+                    }
+                )
+                    .run(host)
+            }
+    }
+    return if (test && !launch.passed) 1 else 0
+}

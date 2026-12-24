@@ -1,0 +1,187 @@
+package scoop.examples.preview
+
+import scoop.graphics.Color
+import scoop.graphics.Image
+import scoop.graphics.RasterSurface
+import scoop.graphics.Rect
+import scoop.pdf.reader.*
+import scoop.platform.fs.Path
+import scoop.window.FileTypes
+
+private fun needsFont(text: String): Boolean {
+    for (c in text)
+        if (c.code < 32 || c.code > 126) return true
+    return false
+}
+
+internal fun Preview.writeTextAt(page: Long, start: PdfPoint, existing: PdfPageObject? = None) {
+    val adding = when (existing) {
+        case Some(_) -> false
+        case None -> true
+    }
+    val heading = if (adding) "添加文字" else "替换文字"
+    val initial = when (existing) {
+        case Some(val item) -> item.text ?: ""
+        case None -> ""
+    }
+    prompt
+        .show(
+            heading, "中文等字符需要选择包含对应字形的 TrueType 字体。", "确定", Some(initial),
+            secondary = if (adding) "" else "删除对象",
+            onSecondary = { deleteObject(page, existing!!.index) },
+            check = { value -> if (value == "") Some("请输入文字") else None }
+        ) { value ->
+            if (needsFont(value)) {
+                chooseFile("为这段文字选择字体", FileTypes.Extensions(["ttf"])) { font ->
+                    writeObject(page, start, existing, value, Some(font))
+                }
+            } else
+                writeObject(page, start, existing, value, None)
+        }
+}
+
+private fun Preview.writeObject(
+    page: Long,
+    point: PdfPoint,
+    existing: PdfPageObject?,
+    value: String,
+    fontFile: Path?
+) {
+    edit("写入文字", page) { editor, reader ->
+        val font = when (fontFile) {
+            case Some(val file) -> Some(readDocument(file))
+            case None -> None
+        }
+        when (existing) {
+            case Some(val item) -> editor.replaceText(page, item.index, value, font)
+            case None ->
+                editor
+                    .addText(page, reader.pageInfo(page).userPoint(point), value, 16.0, font = font)
+        }
+    }
+}
+
+/** Skia reads straight RGBA. The editor requires straight BGRA at the PDF boundary. */
+private fun readImage(path: Path): PdfEditImage = Image
+    .decode(readDocument(path))
+    .use { image ->
+        val width = image.width
+        val height = image.height
+        if (width.toLong() * height.toLong() > PdfReadLimits().maxPixels)
+            throw IllegalArgumentException(Some("图像过大，请先缩小尺寸"))
+        val rgba = RasterSurface(width, height)
+            .use { surface ->
+                surface
+                    .draw { canvas ->
+                        canvas.clear(Color.Transparent)
+                        canvas.drawImage(image, Rect(0.0, 0.0, width.toDouble(), height.toDouble()))
+                    }
+                surface.readPixels()
+            }
+        val bgra = Array<Byte>(rgba.size) { i ->
+            when (i % 4L) {
+                case 0L -> rgba[i + 2L]
+                case 2L -> rgba[i - 2L]
+                else -> rgba[i]
+            }
+        }
+        PdfEditImage(width, height, bgra)
+    }
+
+private val imageTypes: FileTypes get() = FileTypes.Extensions(["png", "jpg", "jpeg", "webp"])
+
+internal fun Preview.insertImage(page: Long, start: PdfPoint, end: PdfPoint) {
+    chooseFile("插入图像", imageTypes) { file ->
+        edit("插入图像", page) { editor, reader ->
+            val box = reader.pageInfo(page).rectangle(start, end)
+            editor.addImage(page, box, readImage(file))
+        }
+    }
+}
+
+private fun PdfEditor.objectAt(page: Long, point: PdfPoint): PdfPageObject? {
+    val list = objects(page)
+    var index = list.size
+    while (index > 0L) {
+        index -= 1L
+        val item = list[index]
+        val box = item.box ?: continue
+        if (box.includes(point)) return Some(item)
+    }
+    return None
+}
+
+internal fun Preview.inspectObject(page: Long, start: PdfPoint, end: PdfPoint?) {
+    val revision = current.value ?: return
+    when (end) {
+        case Some(val destination) ->
+            edit("移动对象", page) { editor, reader ->
+                val info = reader.pageInfo(page)
+                val from = info.userPoint(start)
+                val to = info.userPoint(destination)
+                val item = editor.objectAt(page, from) ?:
+                    throw IllegalArgumentException(Some("这里没有页面对象"))
+                editor
+                    .transformObject(
+                        page,
+                        item.index,
+                        PdfObjectMatrix(e = to.x - from.x, f = to.y - from.y)
+                    )
+            }
+        case None ->
+            perform(
+                "读取对象",
+                { source ->
+                    val point = source.forRevision(revision).pageInfo(page).userPoint(start)
+                    revision.editor().use { editor -> editor.objectAt(page, point) }
+                },
+                { objectAtPoint ->
+                    when (objectAtPoint) {
+                        case None -> message.value = "这里没有页面对象"
+                        case Some(val item) -> editObject(page, start, item)
+                    }
+                }
+            )
+    }
+}
+
+private fun Preview.deleteObject(page: Long, index: Long) {
+    edit("删除对象", page) { editor, _ -> editor.removeObject(page, index) }
+}
+
+private fun Preview.editObject(page: Long, start: PdfPoint, item: PdfPageObject) {
+    when (item.kind) {
+        case Text -> writeTextAt(page, start, Some(item))
+        case Image ->
+            prompt
+                .show(
+                    "图像对象", "替换后保留原对象的位置和尺寸。", "替换图像…",
+                    secondary = "删除对象", onSecondary = { deleteObject(page, item.index) }
+                ) { _ ->
+                    chooseFile("替换图像", imageTypes) { file ->
+                        edit("替换图像", page) { editor, _ ->
+                            editor.replaceImage(page, item.index, readImage(file))
+                        }
+                    }
+                }
+        case Path ->
+            prompt
+                .show(
+                    "矢量路径", "直接拖移对象可改变位置。", "改为蓝色",
+                    secondary = "删除对象", onSecondary = { deleteObject(page, item.index) }
+                ) { _ ->
+                    edit("更新路径颜色", page) { editor, _ ->
+                        editor
+                            .setObjectColor(
+                                page,
+                                item.index,
+                                PdfInkColor(25, 102, 205),
+                                item.fill == None
+                            )
+                    }
+                }
+        else ->
+            prompt
+                .show("页面对象", "可在页面上拖移此对象，也可以直接删除。", "删除对象") { _ -> deleteObject(page, item.index) }
+    }
+}

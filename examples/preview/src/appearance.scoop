@@ -1,0 +1,144 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.graphics.svg.SvgAsset
+import scoop.graphics.text.TextAlignment
+import scoop.time.Duration
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.style.*
+import scoop.ui.style.macos.macosTheme
+import scoop.window.Theme as WindowTheme
+
+internal fun useAppearance(theme: WindowTheme?) {
+    val mode = if (theme == Some(WindowTheme.Dark)) ThemeMode.Dark else ThemeMode.Light
+    val source = currentThemeSource()
+    if (source.current.value.tokens.mode != mode) source.current.value = macosTheme(mode)
+}
+
+private val dark: Boolean get() = currentThemeSource().current.value.tokens.mode == ThemeMode.Dark
+
+internal val ink: Color get() = if (dark) Color(0.9, 0.91, 0.93) else Color(0.18, 0.2, 0.22)
+
+internal val muted: Color get() = if (dark) Color(0.72, 0.73, 0.75) else Color(0.37, 0.39, 0.43)
+
+internal val chrome: Color get() = if (dark) Color(0.17, 0.18, 0.19) else Color(0.985, 0.985, 0.99)
+
+internal val rail: Color get() = if (dark) Color(0.14, 0.15, 0.16) else Color(0.947, 0.952, 0.961)
+
+internal val rule: Color get() = if (dark) Color(0.245, 0.255, 0.265) else Color(0.83, 0.835, 0.85)
+
+internal val accent: Color get() = if (dark) Color(0.32, 0.68, 1.0) else Color(0.02, 0.43, 0.91)
+
+internal val desk: Color get() = if (dark) Color(0.10, 0.11, 0.12) else Color(0.835, 0.845, 0.86)
+
+internal fun caption(
+    title: String,
+    size: Double = 12.0,
+    color: Color = muted,
+    weight: Int = 400,
+    alignment: TextAlignment = TextAlignment.Start
+): View = label(title) {
+    style {
+        this.color = Some(color)
+        fontSize = Some(size)
+        this.weight = Some(weight)
+    }
+    settings {
+        maxLines = Some(1L)
+        ellipsis = "…"
+        this.alignment = alignment
+    }
+}
+
+internal fun divider(vertical: Boolean = false): View = frame(empty()) {
+    if (vertical) {
+        width = Some(1.0)
+        height = Some(18.0)
+    } else
+        height = Some(1.0)
+    style { background(Some(Paint(rule))) }
+}
+
+internal fun controlStyle(selected: Boolean = false, iconOnly: Boolean = false): ButtonStyle =
+    buttonStyle {
+        text {
+            fontSize = Some(12.5)
+            color = Some(if (selected) accent else ink)
+            weight = Some(if (selected) 500 else 400)
+        }
+        surface {
+            suggestedSize = Some(Size(if (iconOnly) 32.0 else 0.0, 30.0))
+            padding = Some(if (iconOnly) Insets.all(5.0) else Insets(8.0, 3.0, 8.0, 3.0))
+            style {
+                corners(Corners.all(7.0))
+                border(None)
+                background(Some(Paint(if (selected) accent.withAlpha(0.13) else Color.Transparent)))
+            }
+        }
+        states {
+            hovered {
+                background(
+                    Some(Paint(if (selected) accent.withAlpha(0.18) else ink.withAlpha(0.075)))
+                )
+            }
+            pressed { background(Some(Paint(ink.withAlpha(0.14)))) }
+        }
+    }
+
+internal fun control(
+    asset: SvgAsset,
+    name: String,
+    onPress: () -> Unit,
+    enabled: Boolean = true,
+    selected: Boolean = false
+): View = tooltip(
+    button(
+        { _ ->
+            icon(asset) {
+                size = 18.0
+                color = Some(if (!enabled) ink.withAlpha(0.33) else if (selected) accent else ink)
+                strokeWidth = 1.7
+            }
+        },
+        onPress
+    ) {
+        this.enabled = enabled
+        semantics = ComponentSemantics(name = Some(name))
+        variant = ButtonVariant.Ghost
+        size = ButtonSize.IconSm
+        style = controlStyle(selected, true)
+    },
+    name
+) {
+    side = OverlaySide.Bottom
+    openDelay = Duration.milliseconds(520L)
+    arrow = None
+}
+
+internal fun textControl(
+    title: String,
+    action: () -> Unit,
+    selected: Boolean = false,
+    enabled: Boolean = true
+): View = button(title, action) {
+    this.enabled = enabled
+    variant = ButtonVariant.Ghost
+    size = ButtonSize.Sm
+    style = controlStyle(selected)
+}
+
+private fun symbol(path: String): SvgAsset = SvgAsset(
+    "<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"0 0 24 24\" fill=\"none\" stroke=\"currentColor\" stroke-width=\"2\" stroke-linecap=\"round\" stroke-linejoin=\"round\"><path d=\"" +
+        path +
+        "\"/></svg>"
+)
+
+internal val rotateIcon: SvgAsset
+    get() = symbol("M3 12V6l6 6H3 M3 12a9 9 0 1 0 3-6.7 M10 8h5v8h-5z")
+
+internal val annotateIcon: SvgAsset
+    get() = symbol("M8 21H3v-5L16 3q1-1 2 0l3 3q1 1 0 2L8 21Z M13 6l5 5 M3 16l5 5 M13 21h8")
+
+internal val fitIcon: SvgAsset
+    get() = symbol("M2 5v14 M22 5v14 M5 12h14 M9 8l-4 4 4 4 M15 8l4 4-4 4")

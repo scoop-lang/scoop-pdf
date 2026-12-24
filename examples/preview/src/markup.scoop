@@ -1,0 +1,242 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.reader.*
+import scoop.ui.*
+import scoop.ui.component.*
+import scoop.ui.style.Insets
+
+internal fun Preview.toggleMarkup() {
+    if (!editable) return
+    editing.value = !editing.value
+    chooseTool(Tool.Select)
+}
+
+internal fun Preview.chooseTool(next: Tool) {
+    panel?.cancelGesture()
+    tool.value = next
+    message.value = ""
+    panel?.focusPage()
+}
+
+internal fun Preview.markupBar(): View {
+    val owner = this
+    val ready = editable
+    val active = tool.value
+    return frame(
+        row {
+            alignment = CrossAlignment.Center
+            justify = MainAlignment.Center
+            spacing = 4.0
+            item(
+                textControl(
+                    "撤销",
+                    { owner.travel(true) },
+                    enabled = ready && owner.history?.canUndo == Some(true)
+                )
+            )
+            item(
+                textControl(
+                    "重做",
+                    { owner.travel(false) },
+                    enabled = ready && owner.history?.canRedo == Some(true)
+                )
+            )
+            item(divider(true))
+            item(textControl("选择", { owner.chooseTool(Tool.Select) }, active == Tool.Select))
+            item(
+                textControl(
+                    "高亮", { owner.markup(PdfAnnotationKind.Highlight) },
+                    enabled = ready && owner.reading.value.selected
+                )
+            )
+            item(
+                textControl(
+                    "下划线", { owner.markup(PdfAnnotationKind.Underline) },
+                    enabled = ready && owner.reading.value.selected
+                )
+            )
+            item(divider(true))
+            item(textControl("手写", { owner.chooseTool(Tool.Ink) }, active == Tool.Ink))
+            item(textControl("矩形", { owner.chooseTool(Tool.Box) }, active == Tool.Box))
+            item(textControl("椭圆", { owner.chooseTool(Tool.Circle) }, active == Tool.Circle))
+            item(textControl("便笺", { owner.chooseTool(Tool.Note) }, active == Tool.Note))
+            item(textControl("改标记", { owner.chooseTool(Tool.Inspect) }, active == Tool.Inspect))
+            item(divider(true))
+            item(textControl("文字", { owner.chooseTool(Tool.Text) }, active == Tool.Text))
+            item(textControl("图像", { owner.chooseTool(Tool.Image) }, active == Tool.Image))
+            item(textControl("改对象", { owner.chooseTool(Tool.Object) }, active == Tool.Object))
+            item(textControl("表单", { owner.chooseTool(Tool.Form) }, active == Tool.Form))
+        }
+    ) {
+        height = Some(40.0)
+        padding = Some(Insets(8.0, 0.0, 8.0, 0.0))
+    }
+}
+
+private fun PdfPageInfo.userQuad(q: PdfQuad): PdfQuad = PdfQuad(
+    userPoint(q.p0),
+    userPoint(q.p1),
+    userPoint(q.p2),
+    userPoint(q.p3)
+)
+
+/** Selection positions carry the reader's identity. Reconstruct page-local ranges on the worker. */
+internal fun Preview.markup(kind: PdfAnnotationKind) {
+    val view = viewer ?: return
+    val selection = view.selection ?: return
+    val span = pdfRangeBetween(selection.anchor, selection.cursor)
+    if (span.isCollapsed) return
+    val start = span.start.pageIndex
+    val end = span.end.pageIndex
+    val first = span.start.byteOffset
+    val last = span.end.byteOffset
+    edit("标记所选文字", start) { editor, reader ->
+        var written = false
+        for (page in start..end) {
+            val text = reader.textPage(page)
+            val lo = if (page == start) first else 0L
+            val hi = if (page == end) last else text.text.byteLength
+            if (lo == hi) continue
+            val quads = text.quads(PdfRange(text.position(lo), text.position(hi)))
+            if (quads.size == 0L) continue
+            val info = reader.pageInfo(page)
+            val marks = Array<PdfQuad>(quads.size) { i -> info.userQuad(quads[i]) }
+            if (kind == PdfAnnotationKind.Highlight)
+                editor.addHighlight(page, marks)
+            else
+                editor.addMarkup(page, kind, marks, PdfInkColor(211, 67, 50), 1.5)
+            written = true
+        }
+        if (!written) throw IllegalArgumentException(Some("选区中没有可标记的文字"))
+    }
+}
+
+internal fun PdfBox.includes(point: PdfPoint): Boolean = point.x >=
+    left &&
+    point.x <=
+    right &&
+    point.y >=
+    bottom &&
+    point.y <=
+    top
+
+internal fun PdfPageInfo.rectangle(a: PdfPoint, b: PdfPoint): PdfBox {
+    val start = userPoint(a)
+    val end = userPoint(b)
+    return PdfBox(
+        min(start.x, end.x),
+        min(start.y, end.y),
+        max(start.x, end.x),
+        max(start.y, end.y)
+    )
+}
+
+internal fun Preview.applyTool(tool: Tool, page: Long, points: Array<PdfPoint>, moved: Boolean) {
+    if (!editable || points.size == 0L) return
+    val start = points[0L]
+    val end = points[points.size - 1L]
+    message.value = ""
+    if (tool == Tool.Box || tool == Tool.Circle || tool == Tool.Image) {
+        if (abs(start.x - end.x) < 2.0 || abs(start.y - end.y) < 2.0) {
+            message.value = "请拖出有宽度和高度的区域"
+            return
+        }
+        if (tool == Tool.Image) {
+            insertImage(page, start, end)
+            return
+        }
+        edit("添加图形标记", page) { editor, reader ->
+            val area = reader.pageInfo(page).rectangle(start, end)
+            if (tool == Tool.Box) editor.addSquare(page, area) else editor.addCircle(page, area)
+        }
+        return
+    }
+    when (tool) {
+        case Ink ->
+            edit("添加手写笔迹", page) { editor, reader ->
+                val info = reader.pageInfo(page)
+                val samples = Array<PdfPoint>(points.size) { i -> info.userPoint(points[i]) }
+                editor.addInk(page, [samples])
+            }
+        case Note ->
+            prompt
+                .show(
+                    "添加便笺", "单击“改标记”可以再次打开。", "添加", Some(""),
+                    check = { s -> if (s == "") Some("请填写便笺内容") else None }
+                ) { text ->
+                    edit("添加便笺", page) { editor, reader ->
+                        val info = reader.pageInfo(page)
+                        val width = min(22.0, info.size.width)
+                        val height = min(22.0, info.size.height)
+                        val x = min(max(0.0, start.x - width * 0.5), info.size.width - width)
+                        val y = min(max(0.0, start.y - height * 0.5), info.size.height - height)
+                        val box = info.rectangle(PdfPoint(x, y), PdfPoint(x + width, y + height))
+                        editor.addNote(page, box, text)
+                    }
+                }
+        case Inspect -> inspectNote(page, start)
+        case Form -> fillForm(page, start)
+        case Text -> writeTextAt(page, start)
+        case Object -> inspectObject(page, start, if (moved) Some(end) else None)
+        else -> Unit
+    }
+}
+
+private fun annotationAt(editor: PdfEditor, page: Long, point: PdfPoint): PdfAnnotation? {
+    val annotations = editor.annotations(page)
+    var i = annotations.size
+    while (i > 0L) {
+        i -= 1L
+        val mark = annotations[i]
+        if (mark.kind ==
+            PdfAnnotationKind.Widget ||
+            mark.kind ==
+            PdfAnnotationKind.Link ||
+            mark.kind ==
+            PdfAnnotationKind.Popup
+        )
+            continue
+        if (mark.box.includes(point)) return Some(mark)
+    }
+    return None
+}
+
+private fun Preview.inspectNote(page: Long, start: PdfPoint) {
+    val revision = current.value ?: return
+    perform(
+        "读取标记",
+        { reader ->
+            val point = reader.forRevision(revision).pageInfo(page).userPoint(start)
+            revision.editor().use { editor -> annotationAt(editor, page, point) }
+        },
+        { result ->
+            val mark = when (result) {
+                case Some(val found) -> found
+
+                case None -> {
+                    message.value = "这里没有标记"
+                    return@perform
+                }
+            }
+            if (mark.locked || mark.contentsLocked) {
+                message.value = "此标记已锁定"
+                return@perform
+            }
+            prompt
+                .show(
+                    "修改标记", "编辑所选标记的附注。", "更新", Some(mark.text),
+                    secondary = "删除", onSecondary = {
+                        edit("删除标记", page) { editor, _ ->
+                            editor.removeAnnotation(page, mark.index)
+                        }
+                    }
+                ) { value ->
+                    edit("更新标记", page) { editor, _ ->
+                        editor.setAnnotationText(page, mark.index, value)
+                    }
+                }
+        }
+    )
+}

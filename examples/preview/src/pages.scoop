@@ -1,0 +1,323 @@
+package scoop.examples.preview
+
+import scoop.graphics.*
+import scoop.math.*
+import scoop.pdf.PdfPageSize
+import scoop.pdf.reader.*
+import scoop.pdf.ui.*
+import scoop.surface.*
+import scoop.ui.*
+import scoop.window.ActiveApplication
+
+private struct Restore(
+    val index: Long,
+    val zoom: Double,
+    val turn: PdfTurn,
+    val mode: PdfViewMode,
+    val anchor: PdfPoint? = None
+)
+
+/** This element has a stable key across sidebar and toolbar changes. The PDF worker is scoped to it. */
+internal class Pages(private val window: Preview, scope: ComponentScope) : Element<Unit>(scope) {
+    private val gestures = PageGestures(window, scope)
+    private val area = gestures.area
+    private var preferred: Long? = None
+    private var preferredOrigin = Point(0.0, 0.0)
+    private var viewport = Rect(0.0, 0.0, 0.0, 0.0)
+    private val handle = FocusHandle()
+    private val focus = scope.focusTarget(area, FocusOptions(Some(handle)))
+    val view = scope
+        .pdfView(
+            area,
+            focus,
+            PdfViewOptions(
+                annotations = true, density = 2.0, pageGap = 22.0
+            )
+        ) { error -> window.report("阅读器", error) }
+
+    private var generation = 0L
+    private var pending: Restore? = None
+    private var center = Point(0.0, 0.0)
+    private val check = Acceptance()
+
+    public override fun onMount() {
+        window.panel = Some(this)
+        when (window.current.value) {
+            case Some(val revision) -> load(revision, 0L, false)
+            case None -> Unit
+        }
+    }
+    public override fun onUnmount() {
+        window.panel = None
+    }
+
+    fun load(revision: Revision, page: Long, preserve: Boolean) {
+        generation += 1L
+        val index = if (page < revision.count) page else revision.count - 1L
+        pending = Some(
+            if (preserve)
+                Restore(index, view.zoom, view.turn, view.displayMode, pageCenter(index))
+            else
+                Restore(index, 1.0, PdfTurn.R0, PdfViewMode.Continuous)
+        )
+        preferred = None
+        gestures.cancel()
+        gestures.commit([])
+        view.openSource(revision.options) { revision.open() }
+    }
+
+    private fun pageCenter(index: Long): PdfPoint? {
+        for (place in view.visiblePages())
+            if (place.pageIndex == index && place.bounds.contains(center))
+                return Some(place.pagePoint(center))
+        return None
+    }
+
+    fun cancelGesture() {
+        gestures.cancel()
+    }
+
+    fun go(index: Long) {
+        view.goTo(index)
+        pin(index)
+    }
+    private fun pin(index: Long) {
+        preferred = Some(index)
+        preferredOrigin = view.scrollOffset
+        focusPage()
+    }
+
+    fun follow(target: PdfLinkTarget, size: PdfPageSize) {
+        val index = target.pageIndex ?: return
+        if (!window.available || index < 0L || index >= window.reading.value.count) return
+        val sideways = view.turn == PdfTurn.R90 || view.turn == PdfTurn.R270
+        val horizontal = viewport.width / (if (sideways) size.height else size.width)
+        val vertical = viewport.height / (if (sideways) size.width else size.height)
+        val factor = target.zoom ?:
+            when (target.fit) {
+                case Width -> horizontal
+                case ContentWidth -> horizontal
+                case Height -> vertical
+                case ContentHeight -> vertical
+                case Page -> min(horizontal, vertical)
+                case Content -> min(horizontal, vertical)
+                else -> view.zoom
+            }
+        if (factor > 0.0 && factor.isFinite()) view.zoomAt(factor / view.zoom, center)
+        when (target.point) {
+            case Some(val point) -> view.goTo(index, point, Point(0.0, 0.0))
+            case None -> view.goTo(index)
+        }
+        pin(index)
+    }
+
+    fun focusPage() {
+        handle.requestFocus()
+    }
+
+    fun scale(multiplier: Double) {
+        if (window.available) view.zoomAt(multiplier, center)
+    }
+
+    fun rotate() {
+        if (!window.available) return
+        view
+            .rotate(
+                when (view.turn) {
+                    case R0 -> PdfTurn.R90
+                    case R90 -> PdfTurn.R180
+                    case R180 -> PdfTurn.R270
+                    case R270 -> PdfTurn.R0
+                }
+            )
+    }
+
+    fun toggleMode() {
+        if (!window.available) return
+        val index = window.reading.value.page
+        val mode = if (view.displayMode == PdfViewMode.Continuous)
+            PdfViewMode.SinglePage
+        else
+            PdfViewMode.Continuous
+        view.setDisplayMode(mode)
+        if (view.currentPage != Some(index)) go(index)
+    }
+
+    public override fun update(): UiInvalidation = UiInvalidation.Layout
+    public override fun measure(context: MeasureContext, constraints: Constraints): LayoutResult<
+        Unit
+    > = LayoutResult(
+        LayoutMetrics(
+            constraints
+                .constrain(
+                    Size(
+                        constraints.maxWidth ?: 850.0, constraints.maxHeight ?: 740.0
+                    )
+                )
+        ),
+        Unit
+    )
+
+    public override fun scene(context: SceneContext, measured: Unit) {
+        val bounds = Rect(0.0, 0.0, context.size.width, context.size.height)
+        val inset = min(16.0, bounds.height * 0.05)
+        val visible = Rect(0.0, inset, bounds.width, bounds.height - 2.0 * inset)
+        val background = Paint(desk)
+        context.place(area, bounds)
+        context.draw { draw -> draw.canvas.drawRect(bounds, background) }
+        view.present(context, visible)
+        val places = view.visiblePages()
+        context
+            .withState { scene ->
+                scene.clipRect(bounds)
+                scene
+                    .draw { draw ->
+                        val shade = Paint(Color.Black.withAlpha(0.09))
+                        for (p in places) {
+                            val box = p.bounds
+                            val y = max(visible.y, box.y)
+                            val bottom = min(visible.y + visible.height, box.y + box.height)
+                            draw.canvas.drawRect(Rect(box.x - 1.0, y, 1.0, bottom - y), shade)
+                            draw.canvas.drawRect(Rect(box.x + box.width, y, 1.0, bottom - y), shade)
+                            if (box.y + box.height <= visible.y + visible.height)
+                                draw
+                                    .canvas
+                                    .drawRect(
+                                        Rect(box.x - 1.0, bottom, box.width + 2.0, 2.0),
+                                        shade
+                                    )
+                        }
+                    }
+            }
+        gestures.present(context, bounds)
+        val ticket = generation
+        val app = scope.application.proxy()
+        context
+            .onFrameComplete { frame ->
+                if (frame.submission == FrameSubmission.Accepted)
+                    app
+                        .post { active ->
+                            if (scope.isMounted && ticket == generation)
+                                scope.dispatch { presented(visible, places, active) }
+                        }
+            }
+    }
+
+    /** A clamped jump to the last page can leave the previous page visible at the top. */
+    private fun currentPage(places: Array<PdfPagePlacement>): Long? {
+        if (view.scrollOffset != preferredOrigin) preferred = None
+        var best = view.currentPage
+        var area = 0.0
+        for (p in places) {
+            if (preferred == Some(p.pageIndex)) return preferred
+            val r = p.bounds
+            val width = min(r.x + r.width, viewport.x + viewport.width) - max(viewport.x, r.x)
+            val height = min(r.y + r.height, viewport.y + viewport.height) - max(viewport.y, r.y)
+            if (width * height > area) {
+                area = width * height
+                best = Some(p.pageIndex)
+            }
+        }
+        return best
+    }
+
+    private fun presented(box: Rect, places: Array<PdfPagePlacement>, active: ActiveApplication) {
+        // A second navigation can finish between the submission and this posted callback.
+        val current = view.visiblePages()
+        if (current.size != places.size) return
+        for (i in 0L..<places.size) {
+            val p = places[i]
+            val now = current[i]
+            if (p.pageIndex !=
+                now.pageIndex ||
+                p.bounds !=
+                now.bounds ||
+                p.zoom !=
+                now.zoom ||
+                p.turn !=
+                now.turn
+            )
+                return
+        }
+        viewport = box
+        center = Point(viewport.x + viewport.width * 0.5, viewport.y + viewport.height * 0.5)
+        gestures.commit(places, viewport)
+        val info = when (view.state) {
+            case Ready(val opened) -> opened
+
+            case Failed(val error) -> {
+                if (window.launch.selfTest) throw error
+                return
+            }
+
+            else -> return
+        }
+        when (pending) {
+            case Some(val target) -> {
+                pending = None
+                view.setDisplayMode(target.mode)
+                view.rotate(target.turn)
+                view.zoomAt(target.zoom / view.zoom, center)
+                when (target.anchor) {
+                    case None -> go(target.index)
+
+                    case Some(val point) -> {
+                        view.goTo(target.index, point)
+                        pin(target.index)
+                    }
+                }
+                if (window.search.text != "" && info.permissions.extractText)
+                    view.search(window.search.text, PdfSearchOptions(ignoreCase = true))
+                return
+            }
+
+            case None -> Unit
+        }
+        val page = currentPage(places) ?: return
+        val progress = view.searchProgress
+        val selected = when (view.selection) {
+            case Some(val span) -> !span.anchor.sameBoundary(span.cursor)
+            case None -> false
+        }
+        val latest = Reading(
+            page, info.pageCount, view.zoom, view.turn, view.displayMode,
+            selected, info.permissions.extractText, matchSummary(progress),
+            (progress?.matchCount ?: 0L) > 0L
+        )
+        val previous = window.reading.value
+        if (previous != latest) {
+            window.reading.value = latest
+            if (previous.page != page || !previous.ready)
+                window.thumbs.scrollToItem(ViewKey.Number(page))
+        }
+        if (window.launch.selfTest && !view.isLoading && !window.locked)
+            check.advance(window, this, active)
+    }
+}
+
+private fun matchSummary(progress: PdfSearchProgress?): String {
+    val result = progress ?: return ""
+    val current = result.current ?: -1L
+    if (result.matchCount == 0L) return if (result.complete) "无结果" else "查找中…"
+    val count = result.matchCount.toString() + (if (result.limitReached) "+" else "")
+    if (current < 0L) return count + " 项"
+    return (current + 1L).toString() + " / " + count
+}
+
+internal fun Preview.find() {
+    if (!available || !reading.value.canSearch) return
+    val document = viewer ?: return
+    if (search.text == "")
+        document.clearSearch()
+    else
+        document.search(search.text, PdfSearchOptions(ignoreCase = true))
+}
+
+internal fun Preview.next(reverse: Boolean = false) {
+    if (!available || !reading.value.canSearch) return
+    val document = viewer ?: return
+    if (search.text != "" && document.searchProgress?.query != Some(search.text))
+        find()
+    else
+        document.nextMatch(reverse = reverse, select = true)
+}

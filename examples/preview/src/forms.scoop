@@ -1,0 +1,169 @@
+package scoop.examples.preview
+
+import scoop.pdf.reader.*
+import scoop.ui.*
+import scoop.ui.component.*
+
+private fun PdfEditor.fieldAt(page: Long, point: PdfPoint): PdfFormField? {
+    val fields = fields(page)
+    var i = fields.size
+    while (i > 0L) {
+        i -= 1L
+        if (fields[i].box.includes(point)) return Some(fields[i])
+    }
+    return None
+}
+
+internal fun Preview.fillForm(page: Long, start: PdfPoint) {
+    val doc = current.value ?: return
+    perform(
+        "读取表单",
+        { reader ->
+            val point = reader.forRevision(doc).pageInfo(page).userPoint(start)
+            doc.editor().use { editor -> editor.fieldAt(page, point) }
+        },
+        { found ->
+            when (found) {
+                case Some(val field) -> fillField(page, field)
+                case None -> message.value = "这里没有表单字段"
+            }
+        }
+    )
+}
+
+private fun Preview.fillField(page: Long, field: PdfFormField) {
+    if (field.readOnly) {
+        message.value = "此字段只读"
+        return
+    }
+    when (field.kind) {
+        case Text -> inputField(page, field)
+        case CheckBox -> setChecked(page, field, !field.checked)
+        case RadioButton -> setChecked(page, field, true)
+
+        case ComboBox -> {
+            if (field.editableCombo) inputField(page, field) else pickOption(page, field)
+        }
+
+        case ListBox -> pickOption(page, field)
+        case Signature -> verifySignatures(None)
+        case PushButton -> message.value = "预览不运行表单按钮中的脚本或操作"
+        case Unknown -> message.value = "无法编辑此类字段"
+    }
+}
+
+private fun Preview.setChecked(page: Long, field: PdfFormField, checked: Boolean) {
+    edit("切换表单选项", page) { editor, _ -> editor.setFieldChecked(page, field.index, checked) }
+}
+
+private fun Preview.inputField(page: Long, field: PdfFormField) {
+    val name = if (field.name == "") "填写表单" else field.name
+    val note = if (field.required) "此字段必填" else "填写内容"
+    prompt
+        .show(
+            name, note, "填写", Some(field.value), password = field.password,
+            multiline = field.multiline && !field.password,
+            check = { s -> if (s == "" && field.required) Some("请填写此字段") else None }
+        ) { value ->
+            edit("填写表单", page) { editor, _ -> editor.setFieldText(page, field.index, value) }
+        }
+}
+
+private fun Preview.pickOption(page: Long, field: PdfFormField) {
+    if (field.options.size == 0L) {
+        message.value = "此字段没有可用选项"
+        return
+    }
+    picker
+        .show(field) { indices ->
+            edit("选择表单选项", page) { editor, _ -> editor.selectOptions(page, field.index, indices) }
+        }
+}
+
+/** Native form fields can contain thousands of choices. Only visible rows build views. */
+internal class FieldPicker {
+    val visible = state(false)
+    private var field: PdfFormField? = None
+    private val selected = state<Array<Int>>([])
+    private var update: (Array<Int>) -> Unit = { _ -> Unit }
+    private var confirmed = false
+
+    fun show(input: PdfFormField, accept: (Array<Int>) -> Unit) {
+        field = Some(input)
+        selected.value = input.selected
+        update = accept
+        confirmed = false
+        visible.value = true
+    }
+    private fun toggle(index: Int, multiple: Boolean) {
+        if (!multiple) {
+            selected.value = [index]
+            return
+        }
+        val keep = ArrayList<Int>()
+        var add = true
+        for (i in selected.value) {
+            if (i == index) add = false else keep.add(i)
+        }
+        if (add) keep.add(index)
+        selected.value = keep.toArray()
+    }
+    private fun finish() {
+        val apply = update
+        field = None
+        update = { _ -> Unit }
+        if (confirmed) apply(selected.value)
+    }
+
+    fun view(): View {
+        val input = field ?: return empty()
+        val owner = this
+        val options = Choices(input.options, selected.value, { i -> toggle(i, input.multiSelect) })
+        return dialog(
+            visible.binding(),
+            virtualList(options, ItemExtent.Fixed(32.0)) { height = Some(240.0) }
+        ) {
+            title(if (input.name == "") "选择表单选项" else input.name)
+            width = 380.0
+            footer(
+                row {
+                    justify = MainAlignment.End
+                    spacing = 8.0
+                    button("取消", { owner.visible.value = false }) { variant = ButtonVariant.Ghost }
+                    button(
+                        "确定",
+                        {
+                            owner.confirmed = true
+                            owner.visible.value = false
+                        }
+                    ) { enabled = !input.required || owner.selected.value.size > 0L }
+                }
+            )
+            onClosed = { _ -> owner.finish() }
+        }
+    }
+}
+
+private class Choices(
+    private val labels: Array<String>,
+    private val selected: Array<Int>,
+    private val toggle: (Int) -> Unit
+) : ItemSource {
+    public override val count: Long get() = labels.size
+    public override fun keyAt(index: Long): ViewKey = ViewKey.Number(index)
+    public override fun indexOfKey(key: ViewKey): Long? = when (key) {
+        case Number(val n) -> if (n >= 0L && n < count) Some(n) else None
+        else -> None
+    }
+    public override fun build(index: Long): View {
+        var active = false
+        for (i in selected) {
+            if (i.toLong() == index) active = true
+        }
+        return textControl(
+            (if (active) "✓   " else "") + labels[index],
+            { toggle(index.toInt()) },
+            active
+        )
+    }
+}

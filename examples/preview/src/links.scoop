@@ -1,0 +1,53 @@
+package scoop.examples.preview
+
+import scoop.pdf.reader.*
+import scoop.ui.*
+import scoop.window.clipboard
+
+/** Plain clicks coexist with selection. Once a drag begins, the link candidate is discarded. */
+internal fun Preview.linkAt(page: Long, point: PdfPoint) {
+    val revision = current.value ?: return
+    if (!available) return
+    val origin = viewer?.scrollOffset
+    jobs
+        .enqueue(
+            { reader -> reader.forRevision(revision).linkAt(page, point) },
+            { result ->
+                val link = result ?: return@enqueue
+                val active = current.value ?: return@enqueue
+                if (active ===
+                    revision &&
+                    viewer?.scrollOffset ==
+                    origin &&
+                    tool.value ==
+                    Tool.Select
+                )
+                    follow(link.target)
+            },
+            { error -> report("无法读取链接", error) }
+        )
+}
+
+internal fun Preview.follow(target: PdfLinkTarget) {
+    val revision = current.value ?: return
+    if (!available) return
+    when (target.pageIndex) {
+        case Some(val index) -> {
+            perform(
+                "前往目标页", { source -> source.forRevision(revision).pageInfo(index).size },
+                { size -> panel?.follow(target, size) }
+            )
+        }
+
+        case None ->
+            when (target.uri) {
+                case Some(val uri) ->
+                    prompt
+                        .show("外部链接", uri, "复制地址") { _ ->
+                            scope.nativeWindow.clipboard.writeText(uri)
+                            message.value = "已复制链接地址"
+                        }
+                case None -> message.value = "无法在预览中打开此链接"
+            }
+    }
+}

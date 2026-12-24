@@ -1,0 +1,208 @@
+package scoop.examples.preview
+
+import scoop.pdf.reader.*
+import scoop.pdf.ui.*
+import scoop.platform.fs.*
+import scoop.text.*
+import scoop.ui.text.*
+import scoop.window.ActiveApplication
+
+private enum Step {
+    Open, ReadSelection, Search, Mark, Ink, Undo, Redo, FollowLink, FollowBookmark, Fill, Organize,
+    Rotate, Navigate, Save, Done
+}
+
+private fun expect(condition: Boolean, operation: String) {
+    if (!condition) throw IllegalStateException(Some("预览自检失败 · " + operation))
+}
+
+/** Runs against actual accepted frames. Each transition uses the same commands as the window. */
+internal class Acceptance {
+    private var step = Step.Open
+    fun advance(owner: Preview, pages: Pages, app: ActiveApplication) {
+        val view = pages.view
+        val reading = owner.reading.value
+        val doc = owner.current.value ?: return
+        when (step) {
+            case Open -> {
+                expect(reading.count == 3L && doc.outline.size == 3L, "未读出三页文稿和大纲")
+                expect(view.selectAll(), "全选")
+                val range = view.selection ?: throw IllegalStateException(Some("无法读取选区"))
+                view.setSelection(Some(TextSelection(range.cursor, range.anchor)))
+                step = Step.ReadSelection
+                owner
+                    .scope
+                    .resource {
+                        view
+                            .readSelection { result ->
+                                when (result) {
+                                    case Ready(val value) -> {
+                                        expect(
+                                            value.startsWith("COASTAL") &&
+                                                value.contains("THE TIDE LOG"),
+                                            "反向跨页选择"
+                                        )
+                                        step = Step.Search
+                                        owner.search.replaceAll("tide")
+                                        owner.find()
+                                    }
+
+                                    case Failed(val error) -> throw error
+                                    case Unavailable -> throw IllegalStateException(Some("无法读取选区"))
+                                }
+                            }
+                    }
+            }
+
+            case ReadSelection -> Unit
+
+            case Search -> {
+                val found = view.searchProgress ?: throw IllegalStateException(Some("查找未启动"))
+                if (!found.complete) return
+                expect(found.matchCount >= 3L, "跨页查找")
+                step = Step.Mark
+                owner.next()
+            }
+
+            case Mark -> {
+                expect(reading.selected, "选中查找结果")
+                step = Step.Ink
+                owner.search.replaceAll("")
+                view.clearSearch()
+                owner.toggleMarkup()
+                owner.markup(PdfAnnotationKind.Highlight)
+            }
+
+            case Ink -> {
+                expect(owner.dirty.value && owner.history?.canUndo == Some(true), "记录高亮修订")
+                step = Step.Undo
+                owner.chooseTool(Tool.Ink)
+                owner
+                    .applyTool(
+                        Tool.Ink,
+                        0L,
+                        [PdfPoint(421.0, 171.0), PdfPoint(433.0, 183.0), PdfPoint(457.0, 153.0)],
+                        true
+                    )
+            }
+
+            case Undo -> {
+                step = Step.Redo
+                owner.travel(true)
+            }
+
+            case Redo -> {
+                expect(owner.history?.canRedo == Some(true), "撤销手写")
+                step = Step.FollowLink
+                owner.travel(false)
+            }
+
+            case FollowLink -> {
+                step = Step.FollowBookmark
+                owner.toggleMarkup()
+                owner
+                    .perform(
+                        "检查链接和标记",
+                        { side ->
+                            val marks = doc.editor().use { editor -> editor.annotations(0L) }
+                            var ink = false
+                            var highlight = false
+                            for (mark in marks) {
+                                if (mark.kind == PdfAnnotationKind.Ink && mark.strokes.size > 0L)
+                                    ink = true
+                                if (mark.kind == PdfAnnotationKind.Highlight && mark.quads.size > 0L
+                                )
+                                    highlight = true
+                            }
+                            expect(ink && highlight, "重做后回读高亮和手写")
+                            val link = side.forRevision(doc).linkAt(0L, PdfPoint(488.0, 690.0)) ?:
+                                throw IllegalStateException(Some("没有命中链接"))
+                            expect(link.target.pageIndex == Some(1L), "解析文档内链接")
+                            link.target
+                        },
+                        { target -> owner.follow(target) }
+                    )
+            }
+
+            case FollowBookmark -> {
+                expect(reading.page == 1L, "链接跳转")
+                step = Step.Fill
+                owner.outline.value = true
+                owner.follow(doc.outline[2L].target)
+            }
+
+            case Fill -> {
+                expect(reading.page == 2L, "大纲跳转")
+                step = Step.Organize
+                owner.outline.value = false
+                owner.fillForm(2L, PdfPoint(120.0, 518.0))
+            }
+
+            case Organize -> {
+                step = Step.Rotate
+                owner.insertPage()
+            }
+
+            case Rotate -> {
+                expect(reading.count == 4L && reading.page == 3L, "插入空白页")
+                step = Step.Navigate
+                owner.rotatePage()
+            }
+
+            case Navigate -> {
+                step = Step.Save
+                pages.toggleMode()
+                owner.jump(1L)
+                pages.rotate()
+                pages.scale(1.25)
+            }
+
+            case Save -> {
+                expect(
+                    view.currentPage ==
+                        Some(1L) &&
+                        view.turn ==
+                        PdfTurn.R90 &&
+                        view.displayMode ==
+                        PdfViewMode.SinglePage,
+                    "单页导航和旋转"
+                )
+                step = Step.Done
+                owner
+                    .perform(
+                        "另存并回读",
+                        { _ -> roundTrip(doc) },
+                        { _ ->
+                            owner.launch.passed = true
+                            println("已验证真实窗口、选择、搜索、大纲、链接、标记、撤销与重做、表单、页操作和另存回读")
+                            app.requestExit()
+                        }
+                    )
+            }
+
+            case Done -> Unit
+        }
+    }
+}
+
+private fun roundTrip(revision: Revision) {
+    val file = createTempFile(None, ".scoop-preview-check-")
+    try {
+        writeDocument(file, revision.bytes)
+        val saved = inspect(readDocument(file))
+        expect(saved.count == 4L && saved.outline.size == 3L, "保存的页数和大纲")
+        saved
+            .open()
+            .use { doc -> expect(doc.pageInfo(3L).intrinsicRotation == PdfTurn.R90, "持久化旋转") }
+        saved
+            .editor()
+            .use { editor ->
+                var checked = false
+                for (field in editor.fields(2L))
+                    if (field.name == "Spot0" && field.checked) checked = true
+                expect(checked, "保存的表单字段")
+            }
+    } finally {
+        file.delete()
+    }
+}

@@ -1,0 +1,164 @@
+package scoop.examples.preview
+
+import scoop.pdf.*
+import scoop.pdf.reader.*
+import scoop.platform.fs.Path
+import scoop.text.*
+
+internal fun Revision.editor(): PdfEditor = editPdf(
+    bytes,
+    PdfEditOptions(options.password, options.limits)
+)
+
+/** The previous revision remains visible until both saving and reopening the candidate succeed. */
+internal fun Preview.change(
+    title: String,
+    page: Long,
+    modify: (SideReader, Revision) -> Array<Byte>
+) {
+    if (!editable) return
+    val document = history ?: return
+    val before = document.current
+    perform(
+        title,
+        { reader ->
+            val bytes = modify(reader, before)
+            inspect(bytes, before.options)
+        },
+        { revision ->
+            document.commit(revision)
+            message.value = "已" + title
+            display(revision, page, preserve = true)
+        }
+    )
+}
+
+internal fun Preview.edit(
+    title: String,
+    page: Long,
+    modify: (PdfEditor, PdfDocument) -> Unit
+) {
+    val mode = if (incremental.value) PdfSaveMode.Incremental else PdfSaveMode.Full
+    change(title, page) { reader, before ->
+        val original = reader.forRevision(before)
+        before
+            .editor()
+            .use { editor ->
+                modify(editor, original)
+                editor.save(mode)
+            }
+    }
+}
+
+internal fun Preview.travel(back: Boolean) {
+    if (!editable || searchFocus.hasFocus) return
+    val document = history ?: return
+    if (if (back) !document.canUndo else !document.canRedo) return
+    val next = if (back) document.undo() else document.redo()
+    message.value = if (back) "已撤销" else "已重做"
+    display(next, reading.value.page, preserve = true)
+}
+
+internal fun Preview.insertPage() {
+    val page = reading.value.page
+    edit("插入空白页", page + 1L) { editor, document ->
+        editor.insertBlankPage(page + 1L, document.pageInfo(page).size)
+    }
+}
+
+internal fun Preview.rotatePage() {
+    val page = reading.value.page
+    edit("旋转当前页", page) { editor, _ -> editor.rotatePage(page, PdfTurn.R90) }
+}
+
+internal fun Preview.duplicatePage() {
+    val page = reading.value.page
+    edit("复制当前页", page + 1L) { editor, _ -> editor.copyPages([page], page + 1L) }
+}
+
+internal fun Preview.removePage() {
+    val page = reading.value.page
+    if (!editable || reading.value.count < 2L) return
+    prompt
+        .show("删除当前页？", "将从文稿中移除第 " + (page + 1L).toString() + " 页。", "删除") { _ ->
+            edit("删除页面", page) { editor, _ -> editor.removePage(page) }
+        }
+}
+
+internal fun Preview.movePage() {
+    val page = reading.value.page
+    askPage("将当前页移至第几页？", "移动") { to ->
+        if (to != page) edit("移动页面", to) { editor, _ -> editor.movePages([page], to) }
+    }
+}
+
+internal fun Preview.importPages() {
+    val index = reading.value.page + 1L
+    chooseFile("在当前页后插入 PDF") { file -> mergeFile(file, index) }
+}
+
+private fun Preview.mergeFile(file: Path, at: Long) {
+    edit("插入文稿", at) { editor, _ -> editor.merge(readDocument(file), at) }
+}
+
+/** A document may contain many pages. Reject repeats and invalid ranges before writing anything. */
+internal fun pageList(text: String, count: Long): Array<Long>? {
+    val seen = MutableArray<Boolean>(count) { _ -> false }
+    val values = ArrayList<Long>()
+    for (part in text.split(",")) {
+        val bounds = part.trim().split("-")
+        if (bounds.size < 1L || bounds.size > 2L) return None
+        val lo = bounds[0L].trim().toLongOrNone() ?: return None
+        val hi = bounds[bounds.size - 1L].trim().toLongOrNone() ?: return None
+        if (lo < 1L || hi > count || hi < lo) return None
+        for (index in lo..hi) {
+            if (seen[index - 1L]) return None
+            seen[index - 1L] = true
+            values.add(index - 1L)
+        }
+    }
+    return if (values.size == 0L) None else Some(values.toArray())
+}
+
+internal fun Preview.arrangePages(export: Boolean) {
+    val source = current.value ?: return
+    val title = if (export) "提取页面" else "重新排列页面"
+    val note = if (export) "按输入次序另存所选页面。" else "输入所有页码，每页只出现一次。"
+    val initial = if (export)
+        (reading.value.page + 1L).toString()
+    else
+        "1-" + source.count.toString()
+    prompt
+        .show(
+            title, note + " 使用逗号分隔页码或范围，例如 3,1-2。",
+            if (export) "另存…" else "排列", Some(initial), check = { text ->
+                val indices = pageList(text, source.count)
+                when (indices) {
+                    case None -> Some("请输入有效且不重复的页码")
+                    case Some(val pages) ->
+                        if (!export && pages.size != source.count) Some("请列出所有页面") else None
+                }
+            }
+        ) { text ->
+            val indices = pageList(text, source.count)!!
+            if (export)
+                destination("提取页面", "提取的页面.pdf") { path ->
+                    if (Some(path) == this.path)
+                        message.value = "请为提取的页面选择其他文件名"
+                    else
+                        perform(
+                            "提取页面",
+                            { _ ->
+                                val output = source
+                                    .editor()
+                                    .use { editor -> editor.extractPages(indices) }
+                                inspect(output)
+                                writeDocument(path, output)
+                            },
+                            { _ -> message.value = "已提取 " + indices.size.toString() + " 页" }
+                        )
+                }
+            else
+                edit(title, 0L) { editor, _ -> editor.reorderPages(indices) }
+        }
+}
