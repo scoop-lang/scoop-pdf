@@ -26,20 +26,30 @@ jobs:
           python3 .github/scripts/workspace.py tags >> "$GITHUB_OUTPUT"
 
   test:
-    name: Test ${{ matrix.target }}
+    name: Test ${{ matrix.target }} (${{ matrix.suite }})
     needs: plan
     strategy:
       fail-fast: false
       matrix:
         include:
           - runner: ubuntu-26.04
+            suite: libraries
             target: x86_64-unknown-linux-gnu
           - runner: ubuntu-26.04-arm
+            suite: libraries
             target: aarch64-unknown-linux-gnu
           - runner: ubuntu-26.04
+            suite: libraries
             target: wasm32-unknown-wasmgc
           - runner: windows-2025
+            suite: libraries
             target: x86_64-pc-windows-msvc-ucrt
+          - runner: ubuntu-26.04
+            suite: desktop
+            target: x86_64-unknown-linux-gnu
+          - runner: ubuntu-26.04-arm
+            suite: desktop
+            target: aarch64-unknown-linux-gnu
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
@@ -71,7 +81,7 @@ jobs:
           python -m pip install --only-binary=":all:" pymupdf==1.28.0
       - name: Build and test against this checkout
         working-directory: project
-        run: python .github/scripts/workspace.py test --target ${{ matrix.target }}
+        run: python .github/scripts/workspace.py test --target ${{ matrix.target }} --suite ${{ matrix.suite }}
 
   candidate:
     needs: plan

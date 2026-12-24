@@ -67,6 +67,15 @@ def test(projects, args, work):
     sdk_args, library_args = prepare_inputs(
         projects, work, args.archive_dir, args.target
     )
+    if args.suite in ("all", "libraries"):
+        test_libraries(driver, projects, args.target, sdk_args, library_args)
+    if args.suite == "desktop" or (
+        args.suite == "all" and sys.platform == "linux" and args.target != WEB
+    ):
+        exercise_examples(driver, projects, work, args.target, sdk_args + library_args)
+
+
+def test_libraries(driver, projects, target, sdk_args, library_args):
     workspace = Path("Cone.toml")
     original = workspace.read_bytes()
     try:
@@ -79,7 +88,7 @@ def test(projects, args, work):
             [driver, "check", "--workspace", "--release", *sdk_args], check=True
         )
         environment = (
-            nullcontext(None) if args.target == WEB else test_environment(Path.cwd())
+            nullcontext(None) if target == WEB else test_environment(Path.cwd())
         )
         with environment as env:
             subprocess.run(
@@ -90,70 +99,77 @@ def test(projects, args, work):
     finally:
         workspace.write_bytes(original)
 
-    if sys.platform == "linux" and args.target != WEB:
-        exercise_examples(driver, projects, work, sdk_args + library_args)
 
-
-def example_command(driver, projects, work, sdk_args, example, arguments):
-    root = work / example
-    shutil.copytree(
-        Path("examples", example),
-        root,
-        ignore=shutil.ignore_patterns("target", "Cone.lock"),
-    )
-    required = {
-        "roundtrip": {"scoop.pdf", "scoop.pdf.reader", "scoop.pdf.writer"},
-        "viewer": {"scoop.pdf", "scoop.pdf.reader", "scoop.pdf.ui"},
-        "preview": {
-            "scoop.pdf",
-            "scoop.pdf.reader",
-            "scoop.pdf.ui",
-            "scoop.pdf.remote",
-            "scoop.pdf.signature",
-        },
-    }[example]
-    with (root / "Cone.toml").open("a", encoding="utf-8") as manifest:
+def stage_examples(projects, work, names):
+    """Keep products, lockfiles and source overrides out of the checked-out examples."""
+    root = work / "examples"
+    root.mkdir()
+    examples = {}
+    for name in names:
+        dest = root / name
+        shutil.copytree(
+            Path("examples", name),
+            dest,
+            ignore=shutil.ignore_patterns("target", "Cone.lock", ".scoop"),
+        )
+        examples[name] = tomllib.loads((dest / "Cone.toml").read_text("utf-8"))
+    dependencies = {
+        key for example in examples.values() for key in example["dependencies"]
+    }
+    with (root / "Cone.toml").open("w", encoding="utf-8") as manifest:
+        print("schema = 1\n[workspace]", file=manifest)
+        print(f"members = {json.dumps(list(names))}", file=manifest)
+        print(
+            '\n[registry]\ndefault = "https://registry.scoop-lang.org/"', file=manifest
+        )
         print("\n[overrides]", file=manifest)
         for path, data in projects.items():
             c = data["cone"]
-            if c["name"] in required:
+            key = f"{c['group']}:{c['name']}"
+            if key in dependencies:
                 src = json.dumps(Path(path).resolve().as_posix())
-                print(f'"{c["group"]}:{c["name"]}" = {{ path = {src} }}', file=manifest)
-    return [driver, "run", root, "--release", *sdk_args, "--", *arguments]
+                print(f'"{key}" = {{ path = {src} }}', file=manifest)
+    return root, {name: data["cone"] for name, data in examples.items()}
 
 
-def exercise_examples(driver, projects, work, sdk_args):
+def example_command(driver, projects, work, sdk_args, example, arguments):
+    root, _ = stage_examples(projects, work, [example])
+    return [driver, "run", root / example, "--release", *sdk_args, "--", *arguments]
+
+
+def build_examples(driver, projects, work, target, sdk_args):
+    # Compile the shared dependency graph once. Window timeouts cover only execution.
+    root, cones = stage_examples(projects, work, ["roundtrip", "viewer", "preview"])
+    subprocess.run(
+        [driver, "build", "--workspace", "--release", *sdk_args], cwd=root, check=True
+    )
+    products = root / "target" / target / "release"
+    return {
+        name: products / cone["group"] / cone["name"] / cone["name"]
+        for name, cone in cones.items()
+    }
+
+
+def exercise_examples(driver, projects, work, target, sdk_args):
     """Generate a document, check it with MuPDF, then mount the real UI in Xvfb."""
+    tools = build_examples(driver, projects, work, target, sdk_args)
     pdf = work / "roundtrip.pdf"
-
-    def consumer(example):
-        args = ["--self-test"] if example == "preview" else [pdf]
-        return example_command(driver, projects, work, sdk_args, example, args)
-
-    subprocess.run(consumer("roundtrip"), check=True)
+    subprocess.run([tools["roundtrip"], pdf], check=True, timeout=60)
     subprocess.run([sys.executable, "examples/roundtrip/verify.py", pdf], check=True)
     env = dict(
         os.environ, GDK_BACKEND="x11", LIBGL_ALWAYS_SOFTWARE="1", SCOOP_RENDERER="gles"
     )
-    subprocess.run(
-        [
-            "dbus-run-session",
-            "--",
-            "xvfb-run",
-            "-a",
-            *consumer("viewer"),
-            "--self-test",
-        ],
-        env=env,
-        check=True,
-        timeout=480,
-    )
-    subprocess.run(
-        ["dbus-run-session", "--", "xvfb-run", "-a", *consumer("preview")],
-        env=env,
-        check=True,
-        timeout=900,
-    )
+    for command in (
+        [tools["viewer"], pdf, "--self-test"],
+        [tools["preview"], "--self-test"],
+    ):
+        print(f"Starting {command[0].name} window acceptance", flush=True)
+        subprocess.run(
+            ["dbus-run-session", "--", "xvfb-run", "-a", *command],
+            env=env,
+            check=True,
+            timeout=120,
+        )
 
 
 def validate_release_targets(projects):
@@ -178,6 +194,7 @@ def main():
     run = commands.add_parser("test")
     run.add_argument("--target", required=True)
     run.add_argument("--archive-dir", type=Path)
+    run.add_argument("--suite", choices=("all", "libraries", "desktop"), default="all")
     args = parser.parse_args()
     projects = members()
     if args.command == "tags":

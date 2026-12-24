@@ -35,7 +35,7 @@
 | HarmonyOS | `aarch64-unknown-linux-ohos` | 使用 HarmonyOS SDK 的原生 ABI，由应用适配窗口和权限 |
 | Web | `wasm32-unknown-wasmgc` | 同步读取内存或已准备的区间。宿主对接网络和 CMS 服务。UI 在事件循环逐个执行任务 |
 
-跨目标编译、在目标平台启动和交互验收是三种不同的证据。普通 PR 在 Linux x64、Linux ARM64 和 Windows MSVC 运行原生测试，在两个 Linux 目标启动桌面示例，另用 Ubuntu 上的 Emscripten 和 Node 运行 WebAssembly 测试。使用已装好 Wasm SDK 的 Scoop 工具链、Emscripten 7.0.5 和 Node 26 可通过 `python3.13 .github/scripts/workspace.py test --target wasm32-unknown-wasmgc` 在本机复现。CI 的无头显示服务器不覆盖设备触控、浏览器调度延迟或系统文件面板。
+跨目标编译、在目标平台启动和交互验收是三种不同的证据。普通 PR 在 Linux x64、Linux ARM64 和 Windows MSVC 运行原生测试，在两个 Linux 目标启动桌面示例，另用 Ubuntu 上的 Emscripten 和 Node 运行 WebAssembly 测试。使用已装好 Wasm SDK 的 Scoop 工具链、Emscripten 7.0.5 和 Node 26 可通过 `python3.13 .github/scripts/workspace.py test --target wasm32-unknown-wasmgc` 在本机复现。Linux 测试分为 `--suite libraries` 与 `--suite desktop`。后者在临时工作区一次构建全部示例，用 MuPDF 回读生成结果，随后在 Xvfb 上分别启动阅读器与预览应用。窗口的超时从实际启动进程时计算。CI 的无头显示服务器不覆盖设备触控、浏览器调度延迟或系统文件面板。
 
 ## 更新静态 SDK
 
