@@ -20,7 +20,7 @@ public struct OfdWarning(val part: String, val detail: String)
 public struct OfdOptions(
     val fonts: FontCollection? = None,
     val fallbackFamilies: Array<String> = [],
-    val pdf: PdfWriteOptions = PdfWriteOptions(),
+    val pdf: PdfWriteOptions = PdfWriteOptions(maxOutputBytes = Long.MAX_VALUE),
     val onWarning: (OfdWarning) -> Unit = { _ -> Unit }
 )
 
@@ -55,24 +55,27 @@ public class OfdDocument internal constructor(
     }
 }
 
-private val limits = ZipReadOptions(
-    maxArchiveBytes = 67108864L,
+/** No application byte ceiling. The archive format and checksum checks still apply. */
+public val ofdArchiveDefaults: ZipReadOptions = ZipReadOptions(
+    maxArchiveBytes = Long.MAX_VALUE,
     limits = ArchiveLimits(
-        maxEntries = 16384L,
-        maxEntryBytes = 33554432L,
-        maxTotalBytes = 134217728L
+        maxEntries = Long.MAX_VALUE,
+        maxEntryBytes = Long.MAX_VALUE,
+        maxTotalBytes = Long.MAX_VALUE
     )
 )
 
 /** Read a ZIP-based OFD package without extracting files to the host filesystem. */
-public fun openOfd(bytes: Array<Byte>): OfdDocument = ZipArchive
-    .open(bytes, limits)
-    .use { load(it) }
+public fun openOfd(bytes: Array<Byte>, zip: ZipReadOptions = ofdArchiveDefaults): OfdDocument =
+    ZipArchive
+        .open(bytes, zip)
+        .use { load(it) }
 
 /** Read from the current position through EOF without closing the source. */
-public fun openOfd(source: ByteSource): OfdDocument = ZipArchive
-    .open(source, limits)
-    .use { load(it) }
+public fun openOfd(source: ByteSource, zip: ZipReadOptions = ofdArchiveDefaults): OfdDocument =
+    ZipArchive
+        .open(source, zip)
+        .use { load(it) }
 
 private fun load(reader: ArchiveReader): OfdDocument {
     val files = HashMap<String, Array<Byte>>()

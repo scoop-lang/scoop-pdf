@@ -1,5 +1,7 @@
 package scoop.office.ofd
 
+import scoop.archive.ArchiveException
+import scoop.archive.zip.ZipReadOptions
 import scoop.platform.fs.*
 import scoop.pdf.reader.openPdf
 import scoop.test.*
@@ -13,6 +15,9 @@ private class FileTests {
         try {
             source.writeAllBytes(sampleOfd())
             output.writeText("previous")
+            assertFailsWith<ArchiveException> {
+                openOfd(source, ZipReadOptions(maxArchiveBytes = 1L))
+            }
             val document = openOfd(source)
             assertFailsWith<Exception> { document.writePdfFile(output, replaceExisting = false) }
             assertEquals("previous", output.readText())

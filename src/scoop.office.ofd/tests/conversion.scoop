@@ -81,6 +81,17 @@ private class ConversionTests {
     }
 
     @Test
+    fun callerSuppliedSizePolicy() {
+        val bytes = sampleOfd()
+        val small = ZipReadOptions(maxArchiveBytes = bytes.size - 1L)
+        assertFailsWith<ArchiveException> { openOfd(bytes, small) }
+        assertFailsWith<ArchiveException> { openOfd(ArchiveByteSource(bytes), small) }
+        val exact = ZipReadOptions(maxArchiveBytes = bytes.size)
+        assertEquals(2L, openOfd(bytes, exact).toPdf().pageCount)
+        assertEquals(Long.MAX_VALUE, OfdOptions().pdf.maxOutputBytes)
+    }
+
+    @Test
     fun streamsAndMissingRoot() {
         val sink = ArchiveByteSink()
         val summary = openOfd(ArchiveByteSource(sampleOfd())).writePdfTo(sink)
