@@ -1,0 +1,173 @@
+package scoop.examples.webviewer
+
+import scoop.math.*
+import scoop.pdf.*
+import scoop.pdf.reader.*
+
+/** One worker owns all PDFium handles. Numeric command IDs match web/worker.mjs. */
+internal class Reader : Closeable {
+    private var document: PdfDocument? = None
+    private var lastText: PdfTextPage? = None
+
+    public override fun close() {
+        lastText = None
+        val old = document
+        document = None
+        old?.close()
+    }
+
+    private fun open() {
+        val key = String.fromUtf8(incoming(true))
+        val candidate = openPdf(
+            incoming(false),
+            PdfOpenOptions(
+                password = if (key == "") None else Some(key),
+                limits = PdfReadLimits(
+                    maxInputBytes = 67108864L, maxPages = 10000L,
+                    maxPixels = 6000000L, maxCharsPerPage = 150000L
+                )
+            )
+        )
+        // A rejected file or password must leave the current document usable.
+        try {
+            // Open initializes PDFium. Register before loading the first page.
+            ensureFonts()
+            if (candidate.pageCount == 0L) throw IllegalArgumentException()
+            describe(candidate, candidate.pageInfo(0L))
+        } catch (error: Throwable) {
+            candidate.close()
+            throw error
+        }
+        close()
+        document = Some(candidate)
+    }
+
+    private fun text(doc: PdfDocument, page: Long): PdfTextPage {
+        val previous = lastText
+        if (previous?.pageIndex == Some(page)) return previous!!
+        val current = doc.textPage(page)
+        lastText = Some(current)
+        return current
+    }
+
+    private fun render(doc: PdfDocument, page: Long) {
+        val geometry = doc.pageInfo(page)
+        val size = geometry.size
+        val edge = 4095.0 / max(size.width, size.height)
+        val budget = sqrt(5600000.0 / (size.width * size.height))
+        val scale = min(argument(1), min(edge, budget))
+        describe(doc, geometry)
+        outputImage(doc.render(page, PdfRenderRequest(scale, annotations = true)))
+    }
+
+    private fun outline(doc: PdfDocument) {
+        var count = 0
+        for (bookmark in doc.bookmarks()) {
+            val page = bookmark.target.pageIndex ?: continue
+            if (page >= 0L && page < doc.pageCount) {
+                outputString(bookmark.title, page.toInt(), bookmark.depth)
+                count += 1
+                if (count == 2000) break
+            }
+        }
+    }
+
+    private fun endpoint(doc: PdfDocument, slot: Int): PdfPosition? {
+        val page = text(doc, argument(slot).toLong())
+        val point = PdfPoint(argument(slot + 1), argument(slot + 2))
+        return page.hitTest(point, PdfHitMode.Nearest)
+    }
+
+    private fun selection(doc: PdfDocument) {
+        if (!doc.permissions.extractText) return
+        val anchor = endpoint(doc, 0) ?: return
+        val cursor = endpoint(doc, 3) ?: return
+        val reverse = anchor.pageIndex >
+            cursor.pageIndex ||
+            (anchor.pageIndex == cursor.pageIndex && anchor.byteOffset > cursor.byteOffset)
+        val range = when (argument(6).toInt()) {
+            case 1 -> text(doc, anchor.pageIndex).rangeAt(anchor, PdfTextUnit.Word) ?: return
+            case 2 -> text(doc, anchor.pageIndex).rangeAt(anchor, PdfTextUnit.Line) ?: return
+
+            case 3 -> {
+                val page = text(doc, anchor.pageIndex)
+                PdfRange(page.position(0L), page.position(page.text.byteLength))
+            }
+
+            else -> if (reverse) PdfRange(cursor, anchor) else PdfRange(anchor, cursor)
+        }
+        if (range.isCollapsed) return
+        if (range.end.pageIndex - range.start.pageIndex > 32L) throw IllegalArgumentException()
+        var count = 0L
+        for (i in range.start.pageIndex..range.end.pageIndex) {
+            val page = text(doc, i)
+            val quads = page.quads(range)
+            count += quads.size
+            if (count > 25000L) throw IllegalArgumentException()
+            for (q in quads)
+                outputQuad(i, 0, q)
+        }
+        if (doc.permissions.copy) {
+            if (range.start.pageIndex == range.end.pageIndex)
+                outputString(text(doc, range.start.pageIndex).slice(range))
+            else
+                outputString(doc.copy(range))
+        }
+    }
+
+    private fun search(doc: PdfDocument, page: Long) {
+        if (!doc.permissions.extractText) return
+        val query = String.fromUtf8(incoming(true))
+        val results = text(doc, page)
+            .search(
+                query, PdfSearchOptions(ignoreCase = true, maxMatches = 500L, maxQuads = 20000L)
+            )
+        for (i in 0L..<results.size)
+            for (q in results[i].quads)
+                outputQuad(page, i.toInt(), q)
+        outputNumber(results.size.toInt())
+    }
+
+    private fun execute(command: Int) {
+        if (command == 0) {
+            open()
+            return
+        }
+        val doc = document ?: throw IllegalStateException()
+        when (command) {
+            case 1 -> describe(doc, doc.pageInfo(argument(0).toLong()))
+            case 2 -> render(doc, argument(0).toLong())
+            case 3 -> outline(doc)
+            case 4 -> selection(doc)
+            case 5 -> search(doc, argument(0).toLong())
+
+            case 6 -> {
+                val link = doc.linkAt(argument(0).toLong(), PdfPoint(argument(1), argument(2)))
+                when (link) {
+                    case Some(val value) -> outputNumber((value.target.pageIndex ?: -1L).toInt())
+                    case None -> outputNumber(-1)
+                }
+            }
+
+            else -> throw IllegalArgumentException()
+        }
+    }
+
+    fun dispatch(command: Int): Int {
+        try {
+            execute(command)
+        } catch (error: PdfException) {
+            outputNumber(
+                when (error.kind) {
+                    case PasswordRequiredOrInvalid -> -3
+                    case LimitExceeded -> -4
+                    case PermissionDenied -> -5
+                    else -> -2
+                }
+            )
+        } catch (_: Exception) {
+            outputNumber(-2)
+        }
+        return 1
+    }
+}

@@ -1,0 +1,155 @@
+package scoop.examples.webviewer
+
+import scoop.pdf.reader.*
+
+@Extern(name = "viewer_bind")
+private fun bind(
+    call: FunPtr<(Ptr<Unit>, Int) -> Int>,
+    context: Ptr<Unit>,
+    retire: FunPtr<(Ptr<Unit>) -> Int>,
+    owner: Ptr<Unit>
+)
+
+@Extern(name = "viewer_fonts")
+private fun installFonts()
+
+internal fun ensureFonts() {
+    @Unsafe {
+        installFonts()
+    }
+}
+
+@Extern(name = "viewer_parameter")
+private fun parameter(index: Int): Double
+
+@Extern(name = "viewer_read")
+private fun read(text: Int, destination: Ptr<Byte>?, capacity: Int): Int
+
+@Extern(name = "viewer_info")
+private fun info(width: Double, height: Double, count: Int, extract: Int, copy: Int)
+
+@Extern(name = "viewer_image")
+private fun image(width: Int, height: Int, pixels: Ptr<Byte>)
+
+@Extern(name = "viewer_quad")
+private fun quad(
+    page: Int,
+    group: Int,
+    x0: Double,
+    y0: Double,
+    x1: Double,
+    y1: Double,
+    x2: Double,
+    y2: Double,
+    x3: Double,
+    y3: Double
+)
+
+@Extern(name = "viewer_string")
+private fun send(page: Int, depth: Int, text: Ptr<UInt8>, length: Int)
+
+@Extern(name = "viewer_result")
+private fun result(number: Int)
+
+internal fun argument(index: Int): Double {
+    @Unsafe {
+        return parameter(index)
+    }
+}
+
+internal fun incoming(text: Boolean): Array<Byte> {
+    val field = if (text) 1 else 0
+    val limit = if (text) 65536 else 67108864
+    @Unsafe {
+        val size = read(field, None, 0)
+        if (size < 0 || size > limit) throw IllegalArgumentException()
+        if (size == 0) return []
+        val bytes = MutableArray<Byte>(size.toLong()) { _ -> 0.toByte() }
+        bytes
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    if (read(field, Some(p), n.toInt()) != size) throw IllegalStateException()
+                }
+            }
+        return bytes.toArray()
+    }
+}
+
+internal fun describe(doc: PdfDocument, page: PdfPageInfo) {
+    val access = doc.permissions
+    @Unsafe {
+        info(
+            page.size.width, page.size.height, doc.pageCount.toInt(),
+            if (access.extractText) 1 else 0, if (access.copy) 1 else 0
+        )
+    }
+}
+
+internal fun outputImage(raster: PdfRaster) {
+    if (raster.rowBytes != raster.width.toLong() * 4L) throw IllegalStateException()
+    @Unsafe {
+        raster
+            .pixels
+            .withDataPointer { p, _ ->
+                @Unsafe {
+                    image(raster.width, raster.height, p)
+                }
+            }
+    }
+}
+
+internal fun outputQuad(page: Long, group: Int, q: PdfQuad) {
+    @Unsafe {
+        quad(page.toInt(), group, q.p0.x, q.p0.y, q.p1.x, q.p1.y, q.p2.x, q.p2.y, q.p3.x, q.p3.y)
+    }
+}
+
+internal fun outputString(text: String, page: Int = -1, depth: Int = -1) {
+    @Unsafe {
+        text
+            .withUtf8Bytes { p, n ->
+                @Unsafe {
+                    send(page, depth, p, n.toInt())
+                }
+            }
+    }
+}
+
+internal fun outputNumber(value: Int) {
+    @Unsafe {
+        result(value)
+    }
+}
+
+/** Keep the document owner alive until app.close() retires the worker. */
+fun main() {
+    val reader = Reader()
+    @Unsafe {
+        val calls = foreignCallback<(Ptr<Unit>, Int) -> Int>(
+            { command: Int -> reader.dispatch(command) }, 0, ForeignCallbackMode.Reusable
+        )
+        var mounted = false
+        try {
+            val stop = foreignCallback<(Ptr<Unit>) -> Int>(
+                {
+                    try {
+                        reader.close()
+                    } finally {
+                        @Unsafe {
+                            releaseForeignCallback(calls)
+                        }
+                    }
+                    1
+                }, 0, ForeignCallbackMode.OneShot
+            )
+            try {
+                bind(calls.function, calls.context, stop.function, stop.context)
+                mounted = true
+            } finally {
+                if (!mounted) releaseForeignCallback(stop)
+            }
+        } finally {
+            if (!mounted) releaseForeignCallback(calls)
+        }
+    }
+}

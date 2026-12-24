@@ -1,0 +1,80 @@
+name: Publish PDF Viewer
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/publish-viewer.yml
+      - .github/scoop-version
+      - examples/web-viewer/**
+      - examples/preview/src/guide.pdf
+
+permissions:
+  contents: read
+
+concurrency:
+  group: pdf-viewer-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: Build and verify WebAssembly viewer
+    runs-on: ubuntu-26.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - id: toolchain
+        run: echo "version=$(cat .github/scoop-version)" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.13'
+      - uses: actions/setup-node@v6
+        with:
+          node-version: '26'
+      - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+        with:
+          version: ${{ steps.toolchain.outputs.version }}
+          target: wasm32-unknown-wasmgc
+      - uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+      - name: Build from published Cones and run the linked engine
+        working-directory: examples/web-viewer
+        run: |
+          scoop fmt --check src/*.scoop
+          for file in web/*.mjs; do node --check "$file"; done
+          python build.py "$RUNNER_TEMP/site"
+          python publish.py "$RUNNER_TEMP/site"
+          node check.mjs "$RUNNER_TEMP/site"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pdf-viewer
+          path: ${{ runner.temp }}/site
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    name: Publish and verify registry files
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: build
+    runs-on: ubuntu-26.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: pdf-viewer
+          path: ${{ runner.temp }}/site
+      - name: Upload immutable files, verify public bytes, then switch the HTML entry
+        env:
+          AWS_ACCESS_KEY_ID: ${{ secrets.R2_ACCESS_KEY_ID }}
+          AWS_SECRET_ACCESS_KEY: ${{ secrets.R2_SECRET_ACCESS_KEY }}
+          AWS_DEFAULT_REGION: auto
+          AWS_REQUEST_CHECKSUM_CALCULATION: when_required
+          R2_ENDPOINT_URL: ${{ vars.R2_ENDPOINT_URL }}
+          R2_BUCKET_NAME: ${{ vars.R2_BUCKET_NAME }}
+        run: |
+          python3 examples/web-viewer/publish.py "$RUNNER_TEMP/site" --publish
+          echo "[打开 Scoop PDF 阅读器](https://registry.scoop-lang.org/artifacts/pdf-viewer/index.html)" >> "$GITHUB_STEP_SUMMARY"
