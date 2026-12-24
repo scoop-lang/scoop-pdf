@@ -56,7 +56,7 @@ when = { env = "wasmgc" }
 "scoop:scoop.pdf" = "0.1.1"
 "scoop:scoop.std" = "0.1.0"
 "scoop:scoop.platform" = "0.1.0"
-"scoop:scoop.graphics" = "0.1.8"
+"scoop:scoop.graphics" = "0.1.9"
 "scoop:scoop.graphics.text" = "0.1.7"
 
 [test-dependencies]

@@ -31,7 +31,7 @@ supported-targets = [
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
 "scoop:scoop.std" = "0.1.0"
-"scoop:scoop.graphics" = "0.1.8"
+"scoop:scoop.graphics" = "0.1.9"
 "scoop:scoop.pdf" = "0.1.1"
 "scoop:scoop.pdf.writer" = "0.1.2"
 "scoop:scoop.text" = "0.1.1"

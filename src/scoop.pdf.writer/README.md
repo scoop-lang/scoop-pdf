@@ -1,6 +1,6 @@
 # scoop.pdf.writer
 
-使用 `scoop.graphics 0.1.8` 的 SkPDF 从空白画布生成多页 PDF。库本身不加载 PDFium，也不需要窗口。支持与 scoop.ui 相同的 11 个目标。Web 和无系统字体的宿主应注册字体字节，并为段落指定字体族。
+使用 `scoop.graphics 0.1.9` 的 SkPDF 从空白画布生成多页 PDF。库本身不加载 PDFium，也不需要窗口。支持与 scoop.ui 相同的 11 个目标。Web 和无系统字体的宿主应注册字体字节，并为段落指定字体族。
 
 ```scoop
 import scoop.pdf.*
