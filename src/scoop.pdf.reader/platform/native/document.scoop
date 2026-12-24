@@ -1,0 +1,29 @@
+package scoop.pdf.reader
+
+import scoop.platform.fs.Path
+import scoop.platform.fs.withNativePath
+
+/** Read a seekable file without loading its full byte sequence into managed memory.
+ * The document owns the file handle. The contents must not change until close.
+ */
+public fun openPdfFile(path: Path, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument =
+    openSource(options) { password ->
+        @Unsafe {
+            return@openSource password
+                .withUtf8Bytes { key, length ->
+                    @Unsafe {
+                        return@withUtf8Bytes path
+                            .withNativePath { name ->
+                                @Unsafe {
+                                    return@withNativePath loadFile(
+                                        name,
+                                        options.limits.maxInputBytes,
+                                        key,
+                                        length
+                                    )
+                                }
+                            }
+                    }
+                }
+        }
+    }

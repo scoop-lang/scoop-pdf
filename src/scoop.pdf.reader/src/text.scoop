@@ -26,7 +26,13 @@ public class PdfTextPage internal constructor(
     public val index: TextIndex,
     public val lines: Array<PdfTextLine>,
     public val characters: Array<PdfCharacter>,
-    public val fragments: Array<PdfTextFragment>
+    public val fragments: Array<PdfTextFragment>,
+    /** An explicit geometry policy can fall back independently on each page. */
+    public val requestedReadingOrder: PdfReadingOrder = PdfReadingOrder.Native,
+    public val readingOrder: PdfReadingOrder = PdfReadingOrder.Native,
+    public val textVisibility: PdfTextVisibility = PdfTextVisibility.All,
+    public val omittedCharacters: Array<PdfOmittedCharacter> = [],
+    private val nativeToCharacter: Array<Long>? = None
 ) {
     public val text: String get() = index.text
     internal val contours = Contours(fragments)
@@ -148,11 +154,23 @@ public class PdfTextPage internal constructor(
         return Array<PdfCharacter>(last - first) { i -> characters[first + i] }
     }
 
-    public fun rangeForCharacter(nativeIndex: Long): PdfRange {
-        if (nativeIndex < 0L || nativeIndex >= characters.size) invalid("invalid PDF source index")
-        val source = characters[nativeIndex]
-        return displayRange(source.start, source.end)
+    public val nativeCharacterCount: Long get() = characters.size + omittedCharacters.size
+
+    /** Filtered records and replaced layout separators have no projected range. */
+    public fun projectedRange(nativeIndex: Long): PdfRange? {
+        if (nativeIndex < 0L || nativeIndex >= nativeCharacterCount)
+            invalid("invalid PDF source index")
+        val at = when (nativeToCharacter) {
+            case Some(val lookup) -> lookup[nativeIndex]
+            case None -> nativeIndex
+        }
+        if (at < 0L) return None
+        val source = characters[at]
+        return Some(displayRange(source.start, source.end))
     }
+
+    public fun rangeForCharacter(nativeIndex: Long): PdfRange = projectedRange(nativeIndex) ?:
+        invalid("source omitted by PDF text projection")
 
     /** Mapping issues retain the native record and the exact source interval. */
     public val diagnostics: Array<PdfCharacter>

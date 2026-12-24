@@ -2,12 +2,13 @@ package scoop.pdf.reader
 
 import scoop.pdf.*
 import scoop.collections.HashMap
-import scoop.platform.fs.Path
-import scoop.platform.fs.withNativePath
 import scoop.platform.concurrent.currentThreadId
 
 /** hasContent ignores synthetic page separators but counts any actual selected characters. */
 public struct PdfCopiedText(val text: String, val hasContent: Boolean)
+
+@Extern(name = "scoop_pdf_has_signatures")
+private fun signaturePresence(document: Ptr<Unit>): Int
 
 private fun checkLimits(limits: PdfReadLimits) {
     if (limits.maxInputBytes <=
@@ -28,7 +29,7 @@ private fun checkLimits(limits: PdfReadLimits) {
         invalid("PDF limits must be positive")
 }
 
-private fun openFailure(code: Int): PdfException {
+internal fun openFailure(code: Int): PdfException {
     val kind = when (code) {
         case 2 -> PdfError.InputFailure
         case 3 -> PdfError.InvalidDocument
@@ -39,11 +40,7 @@ private fun openFailure(code: Int): PdfException {
         else -> PdfError.BackendFailure
     }
     val message = when (code) {
-        case - 1 ->
-            "PDFium unavailable. Install the matching library beside the executable or set SCOOP_PDFIUM_LIBRARY to its absolute file path"
         case - 2 -> "allocate private PDF input"
-        case - 3 -> "SCOOP_PDFIUM_LIBRARY must name an absolute library path"
-        case - 4 -> "incompatible PDFium library. Install the release from scripts/pdfium.lock.json"
         case - 5 -> "PDF file exceeds input or file-offset limit"
         case - 6 -> "read PDF input"
         else -> "open PDF"
@@ -53,42 +50,28 @@ private fun openFailure(code: Int): PdfException {
 
 /** Open from a private copy. Only the calling thread may use or close the document. */
 public fun openPdf(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument =
-    openSource(options) { password, length ->
+    openSource(options) { password ->
         if (bytes.size == 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF")
         checkLimits(bytes.size <= options.limits.maxInputBytes, "PDF input exceeds limit")
         @Unsafe {
-            return@openSource bytes
-                .withDataPointer { data, size ->
+            return@openSource password
+                .withUtf8Bytes { key, length ->
                     @Unsafe {
-                        return@withDataPointer loadDocument(data, size, password, length)
+                        return@withUtf8Bytes bytes
+                            .withDataPointer { data, size ->
+                                @Unsafe {
+                                    return@withDataPointer loadDocument(data, size, key, length)
+                                }
+                            }
                     }
                 }
         }
     }
 
-/** Read a seekable file without loading its full byte sequence into managed memory.
- * The document owns the file handle. The contents must not change until close.
- */
-public fun openPdfFile(path: Path, options: PdfOpenOptions = PdfOpenOptions()): PdfDocument =
-    openSource(options) { password, length ->
-        @Unsafe {
-            return@openSource path
-                .withNativePath { name ->
-                    @Unsafe {
-                        return@withNativePath loadFile(
-                            name,
-                            options.limits.maxInputBytes,
-                            password,
-                            length
-                        )
-                    }
-                }
-        }
-    }
-
-private fun openSource(
+internal fun openSource(
     options: PdfOpenOptions,
-    load: (Ptr<UInt8>, Long) -> Ptr<Unit>?
+    ranges: RangeLoader? = None,
+    load: (String) -> Ptr<Unit>?
 ): PdfDocument {
     checkCancellation(options.cancellation)
     val limits = options.limits
@@ -98,8 +81,7 @@ private fun openSource(
         if (ch.code == 0) invalid("PDF password contains NUL")
     }
     @Unsafe {
-        val pointer = password.withUtf8Bytes { pass, count -> load(pass, count) } ?:
-            throw openFailure(lastOpenError())
+        val pointer = load(password) ?: throw openFailure(lastOpenError())
         try {
             checkCancellation(options.cancellation)
             val pages = countPages(pointer).toLong()
@@ -120,7 +102,10 @@ private fun openSource(
                     (flags and 512L) != 0L && policy.accessibility,
                     (flags and 4L) != 0L && policy.print
                 ),
-                limits
+                limits,
+                ranges,
+                options.readingOrder,
+                options.textVisibility
             )
         } catch (error: Throwable) {
             closeDocument(pointer)
@@ -134,9 +119,18 @@ public class PdfDocument internal constructor(
     private val pointer: Ptr<Unit>,
     public val pageCount: Long,
     public val permissions: PdfPermissions,
-    public val limits: PdfReadLimits
+    public val limits: PdfReadLimits,
+    private val ranges: RangeLoader? = None,
+    public val readingOrder: PdfReadingOrder = PdfReadingOrder.Native,
+    public val textVisibility: PdfTextVisibility = PdfTextVisibility.All
 ) : Closeable {
     public val id = PdfDocumentId()
+    /** A viewer can avoid fetching distant pages merely to prime selection or thumbnails. */
+    public val isRangeBacked: Boolean
+        get() = when (ranges) {
+            case Some(_) -> true
+            case None -> false
+        }
     private val owner = currentThreadId()
     private var closed = false
     private val pageDescriptions = HashMap<Long, PdfPageInfo>()
@@ -152,6 +146,7 @@ public class PdfDocument internal constructor(
     }
     private fun checkOpen() {
         checkOwner()
+        ranges?.checkIdle()
         if (closed) throw IllegalStateException(Some("PDF document is closed"))
         checkInput(pointer)
     }
@@ -167,15 +162,55 @@ public class PdfDocument internal constructor(
     public override fun close() {
         checkOwner()
         if (closed) return
+        ranges?.checkIdle()
         closed = true
         pageDescriptions.clear()
         @Unsafe {
             closeDocument(pointer)
         }
+        ranges?.close()
     }
+    /** Detect a signed field in the unlocked document. This does not authenticate it.
+     * An unreadable field tree is an error and must not be treated as unsigned. */
+    public fun hasSignatures(): Boolean {
+        checkOpen()
+        ranges?.require(pointer, -2)
+        @Unsafe {
+            val result = signaturePresence(pointer)
+            checkInput(pointer)
+            if (result < 0) throw PdfException(PdfError.InvalidDocument, "inspect signature fields")
+            return result > 0
+        }
+    }
+
+    public fun bookmarks(): Array<PdfBookmark> {
+        checkOpen()
+        ranges?.require(pointer, -2)
+        return readBookmarks(pointer)
+    }
+
+    public fun links(index: Long): Array<PdfLink> {
+        checkIndex(index)
+        ranges?.require(pointer, index.toInt())
+        return readLinks(pointer, index)
+    }
+
+    /** Topmost matching link, with the hit point relative to the displayed page. */
+    public fun linkAt(index: Long, point: PdfPoint): PdfLink? {
+        val user = pageInfo(index).userPoint(point)
+        val candidates = links(index)
+        var i = candidates.size
+        while (i > 0L) {
+            i -= 1L
+            if (candidates[i].contains(user)) return Some(candidates[i])
+        }
+        return None
+    }
+
     /** Missing and explicitly empty Info fields are indistinguishable in PDFium and return None. */
     public fun metadata(): PdfMetadata {
         checkOpen()
+        ranges?.require(pointer, -2)
         return PdfMetadata(field(0), field(1), field(2), field(3), field(4))
     }
 
@@ -211,14 +246,16 @@ public class PdfDocument internal constructor(
     }
 
     /** Display size includes crop and intrinsic rotation. */
-    public fun pageInfo(index: Long): PdfPageInfo {
+    public fun pageInfo(index: Long, cancellation: PdfCancellation? = None): PdfPageInfo {
         checkIndex(index)
+        checkCancellation(cancellation)
         @Unsafe {
             val existing = pageDescriptions[index]
             when (existing) {
                 case Some(val value) -> return value
                 case None -> Unit
             }
+            ranges?.require(pointer, index.toInt(), cancellation)
             val data = getInfo(pointer, index.toInt())
             checkInput(pointer, Some(index))
             val resolved = data.info(id, index)
@@ -239,8 +276,9 @@ public class PdfDocument internal constructor(
     public fun renderTile(index: Long, request: PdfRenderRequest, outset: Int = 2): PdfTile {
         checkIndex(index)
         checkCancellation(request.cancellation)
-        val info = pageInfo(index)
+        val info = pageInfo(index, request.cancellation)
         val region = info.tileRegion(request, outset)
+        if (request.annotations) ranges?.require(pointer, -3, request.cancellation)
         val raster = rasterize(pointer, info, request, limits, region.buffer)
         return PdfTile(region.core, region.source(), raster)
     }
@@ -255,7 +293,7 @@ public class PdfDocument internal constructor(
         checkIndex(index)
         checkCancellation(cancellation)
         checkText()
-        val info = pageInfo(index)
+        val info = pageInfo(index, cancellation)
         @Unsafe {
             val text = getText(pointer, index.toInt(), limits.maxCharsPerPage) ?: failedText(index)
             try {
@@ -265,7 +303,10 @@ public class PdfDocument internal constructor(
                 checkLimits(count != -2L, "too many PDF characters")
                 if (count < 0L)
                     throw PdfException(PdfError.TextFailure, "read PDF characters", Some(index))
-                val page = projectText(info, count, limits.maxTextBytesPerPage, cancellation) { i ->
+                val page = projectText(
+                    info, count, limits.maxTextBytesPerPage, cancellation, readingOrder,
+                    textVisibility
+                ) { i ->
                     @Unsafe {
                         return@projectText getChar(text, i)
                     }
@@ -330,7 +371,7 @@ private fun unitAt(bytes: MutableArray<Byte>, index: Long): Int = (bytes[index].
     (bytes[index + 1L].toInt() and 255) *
     256
 
-private fun decodeField(bytes: MutableArray<Byte>): String {
+internal fun decodeField(bytes: MutableArray<Byte>): String {
     val result = StringBuilder()
     val end = bytes.size - 2L
     var i = 0L

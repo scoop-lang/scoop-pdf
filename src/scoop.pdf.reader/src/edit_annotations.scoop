@@ -1,0 +1,347 @@
+package scoop.pdf.reader
+
+import scoop.math.min
+import scoop.math.max
+
+public enum PdfAnnotationKind {
+    Note, Highlight, Underline, StrikeOut, Squiggly, Ink, Square, Circle, FreeText,
+    Stamp, Link, Widget, Popup, Unknown
+}
+
+/** The index belongs to the current page's annotation array, including widgets and popups. */
+public struct PdfAnnotation(
+    val index: Long,
+    val kind: PdfAnnotationKind,
+    val box: PdfBox,
+    val text: String,
+    val author: String,
+    val color: PdfInkColor?,
+    val quads: Array<PdfQuad>,
+    val strokes: Array<Array<PdfPoint>>,
+    val width: Double,
+    val flags: Int,
+    val locked: Boolean,
+    val contentsLocked: Boolean
+)
+
+@CLayout
+internal struct EditAnnotation(
+    val box: PdfBox,
+    val color: PdfInkColor,
+    val text: EditSpan,
+    val author: EditSpan,
+    val quads: EditSpan,
+    val strokes: EditSpan,
+    val width: Double,
+    val kind: Int,
+    val flags: Int
+)
+
+@Extern(name = "scoop_pdf_edit_annotations")
+private fun editAnnotations(doc: Ptr<Unit>, page: Int): Long
+
+@Extern(name = "scoop_pdf_edit_annotation")
+private fun editAnnotation(doc: Ptr<Unit>, index: Long): EditAnnotation
+
+@Extern(name = "scoop_pdf_edit_point")
+private fun editPointAt(doc: Ptr<Unit>, index: Long): EditPoint
+
+@Extern(name = "scoop_pdf_edit_stroke")
+private fun editStroke(doc: Ptr<Unit>, index: Long): EditSpan
+
+@Extern(name = "scoop_pdf_edit_add_annotation")
+private fun editAddAnnotation(
+    doc: Ptr<Unit>,
+    page: Int,
+    kind: Int,
+    box: PdfBox,
+    color: PdfInkColor,
+    width: Double,
+    text: Ptr<Byte>,
+    points: Ptr<EditPoint>,
+    pointCount: Long,
+    lengths: Ptr<Long>,
+    strokeCount: Long
+): Long
+
+@Extern(name = "scoop_pdf_edit_annotation_text")
+private fun editAnnotationText(
+    doc: Ptr<Unit>,
+    page: Int,
+    index: Int,
+    value: Ptr<Byte>,
+    author: Boolean
+): Long
+
+@Extern(name = "scoop_pdf_edit_annotation_color")
+private fun editAnnotationColor(doc: Ptr<Unit>, page: Int, index: Int, color: PdfInkColor): Long
+
+@Extern(name = "scoop_pdf_edit_annotation_box")
+private fun editAnnotationBox(doc: Ptr<Unit>, page: Int, index: Int, box: PdfBox): Long
+
+@Extern(name = "scoop_pdf_edit_remove_annotation")
+private fun editRemoveAnnotation(doc: Ptr<Unit>, page: Int, index: Int): Long
+
+private fun annotationKind(code: Int): PdfAnnotationKind = when (code) {
+    case 1 -> PdfAnnotationKind.Note
+    case 2 -> PdfAnnotationKind.Link
+    case 3 -> PdfAnnotationKind.FreeText
+    case 5 -> PdfAnnotationKind.Square
+    case 6 -> PdfAnnotationKind.Circle
+    case 9 -> PdfAnnotationKind.Highlight
+    case 10 -> PdfAnnotationKind.Underline
+    case 11 -> PdfAnnotationKind.Squiggly
+    case 12 -> PdfAnnotationKind.StrikeOut
+    case 13 -> PdfAnnotationKind.Stamp
+    case 15 -> PdfAnnotationKind.Ink
+    case 16 -> PdfAnnotationKind.Popup
+    case 20 -> PdfAnnotationKind.Widget
+    else -> PdfAnnotationKind.Unknown
+}
+
+private fun PdfEditor.pointAt(index: Long): PdfPoint {
+    @Unsafe {
+        return editPointAt(handle(), index).point()
+    }
+}
+
+private fun PdfEditor.readStroke(index: Long): Array<PdfPoint> {
+    @Unsafe {
+        val span = editStroke(handle(), index)
+        return Array<PdfPoint>(span.count) { i -> pointAt(span.offset + i) }
+    }
+}
+
+private fun PdfEditor.readAnnotation(index: Long): PdfAnnotation {
+    @Unsafe {
+        val item = editAnnotation(handle(), index)
+        val quads = Array<PdfQuad>(item.quads.count) { i ->
+            val start = item.quads.offset + i * 4L
+            PdfQuad(pointAt(start), pointAt(start + 1L), pointAt(start + 2L), pointAt(start + 3L))
+        }
+        val strokes = Array<Array<PdfPoint>>(item.strokes.count) { i ->
+            readStroke(item.strokes.offset + i)
+        }
+        return PdfAnnotation(
+            index, annotationKind(item.kind), item.box, text(item.text),
+            text(item.author), item.color.optional(), quads, strokes, item.width, item.flags,
+            (item.flags and 192) != 0, (item.flags and 512) != 0
+        )
+    }
+}
+
+public fun PdfEditor.annotations(page: Long): Array<PdfAnnotation> {
+    val at = pageIndex(page)
+    @Unsafe {
+        val n = editResult(editAnnotations(handle(), at), "read PDF annotations", Some(page))
+        return Array<PdfAnnotation>(n) { i -> readAnnotation(i) }
+    }
+}
+
+private fun PdfEditor.annotationPage(page: Long): Int {
+    val at = pageIndex(page)
+    allowed(permissions.annotate, "edit PDF annotations")
+    return at
+}
+
+private fun PdfEditor.createAnnotation(
+    page: Long,
+    kind: Int,
+    box: PdfBox,
+    color: PdfInkColor,
+    width: Double,
+    text: String,
+    points: Array<EditPoint> = [],
+    lengths: Array<Long> = []
+): Long {
+    val at = annotationPage(page)
+    box.checkEditBox()
+    color.validate()
+    if (!width.editScalar() || width.toFloat() <= 0.0f) invalid("invalid PDF annotation width")
+    val content = wide(text)
+    @Unsafe {
+        val result = content
+            .withDataPointer { value, _ ->
+                @Unsafe {
+                    return@withDataPointer points
+                        .withDataPointer { data, n ->
+                            @Unsafe {
+                                return@withDataPointer lengths
+                                    .withDataPointer { counts, size ->
+                                        @Unsafe {
+                                            return@withDataPointer editAddAnnotation(
+                                                handle(), at, kind, box,
+                                                color, width, value, data, n, counts, size
+                                            )
+                                        }
+                                    }
+                            }
+                        }
+                }
+            }
+        return editResult(result, "add PDF annotation", Some(page))
+    }
+}
+
+public fun PdfEditor.addNote(
+    page: Long,
+    box: PdfBox,
+    text: String,
+    color: PdfInkColor = PdfInkColor(255, 220, 50)
+): Long = createAnnotation(page, 1, box, color, 1.0, text)
+
+public fun PdfEditor.addFreeText(
+    page: Long,
+    box: PdfBox,
+    text: String,
+    background: PdfInkColor = PdfInkColor(255, 255, 255)
+): Long = createAnnotation(page, 3, box, background, 1.0, text)
+
+public fun PdfEditor.addSquare(
+    page: Long,
+    box: PdfBox,
+    width: Double = 2.0,
+    color: PdfInkColor = PdfInkColor(225, 52, 52)
+): Long = createAnnotation(page, 5, box, color, width, "")
+
+public fun PdfEditor.addCircle(
+    page: Long,
+    box: PdfBox,
+    width: Double = 2.0,
+    color: PdfInkColor = PdfInkColor(225, 52, 52)
+): Long = createAnnotation(page, 6, box, color, width, "")
+
+private fun bounds(points: Array<EditPoint>, padding: Double): PdfBox {
+    if (points.size == 0L) invalid("empty PDF annotation")
+    var left = points[0L].x
+    var right = left
+    var bottom = points[0L].y
+    var top = bottom
+    for (p in points) {
+        left = min(left, p.x)
+        right = max(right, p.x)
+        bottom = min(bottom, p.y)
+        top = max(top, p.y)
+    }
+    return PdfBox(left - padding, bottom - padding, right + padding, top + padding)
+}
+
+/** Pass quads in user space, in perimeter order from the top left of each text run. */
+public fun PdfEditor.addMarkup(
+    page: Long,
+    kind: PdfAnnotationKind,
+    quads: Array<PdfQuad>,
+    color: PdfInkColor = PdfInkColor(255, 221, 0, 110),
+    width: Double = 1.0
+): Long {
+    val code = when (kind) {
+        case Highlight -> 9
+        case Underline -> 10
+        case Squiggly -> 11
+        case StrikeOut -> 12
+        else -> invalid("expected a PDF text markup kind")
+    }
+    checkLimits(quads.size <= maxItemsPerPage / 4L, "too many PDF markup points")
+    val points = ArrayList<EditPoint>()
+    for (quad in quads) {
+        points.add(quad.p0.editPoint())
+        points.add(quad.p1.editPoint())
+        points.add(quad.p2.editPoint())
+        points.add(quad.p3.editPoint())
+    }
+    val data = points.toArray()
+    val padding = if (kind == PdfAnnotationKind.Highlight) 0.0 else width / 2.0
+    return createAnnotation(page, code, bounds(data, padding), color, width, "", data)
+}
+
+public fun PdfEditor.addHighlight(
+    page: Long,
+    quads: Array<PdfQuad>,
+    color: PdfInkColor = PdfInkColor(255, 221, 0, 110)
+): Long = addMarkup(page, PdfAnnotationKind.Highlight, quads, color)
+
+public fun PdfEditor.addInk(
+    page: Long,
+    strokes: Array<Array<PdfPoint>>,
+    width: Double = 2.0,
+    color: PdfInkColor = PdfInkColor(225, 52, 52)
+): Long {
+    val points = ArrayList<EditPoint>()
+    val lengths = ArrayList<Long>()
+    for (stroke in strokes) {
+        if (stroke.size == 0L) invalid("empty PDF ink stroke")
+        checkLimits(stroke.size <= maxItemsPerPage - points.size, "too many PDF ink points")
+        lengths.add(stroke.size)
+        for (p in stroke) {
+            points.add(p.editPoint())
+        }
+    }
+    val data = points.toArray()
+    return createAnnotation(
+        page, 15, bounds(data, width / 2.0), color, width,
+        "", data, lengths.toArray()
+    )
+}
+
+private fun PdfEditor.updateAnnotationString(
+    page: Long,
+    index: Long,
+    value: String,
+    author: Boolean
+) {
+    val at = annotationPage(page)
+    val bytes = wide(value)
+    @Unsafe {
+        val result = bytes
+            .withDataPointer { data, _ ->
+                @Unsafe {
+                    return@withDataPointer editAnnotationText(
+                        handle(),
+                        at,
+                        editIndex(index),
+                        data,
+                        author
+                    )
+                }
+            }
+        editResult(result, "edit PDF annotation", Some(page))
+    }
+}
+
+public fun PdfEditor.setAnnotationText(page: Long, index: Long, text: String) {
+    updateAnnotationString(page, index, text, false)
+}
+
+public fun PdfEditor.setAnnotationAuthor(page: Long, index: Long, author: String) {
+    updateAnnotationString(page, index, author, true)
+}
+
+public fun PdfEditor.setAnnotationColor(page: Long, index: Long, color: PdfInkColor) {
+    color.validate()
+    @Unsafe {
+        editResult(
+            editAnnotationColor(handle(), annotationPage(page), editIndex(index), color),
+            "recolor PDF annotation", Some(page)
+        )
+    }
+}
+
+/** Rescale both the appearance and the stored quad or ink geometry into a new rectangle. */
+public fun PdfEditor.setAnnotationBox(page: Long, index: Long, box: PdfBox) {
+    box.checkEditBox()
+    @Unsafe {
+        editResult(
+            editAnnotationBox(handle(), annotationPage(page), editIndex(index), box),
+            "move PDF annotation", Some(page)
+        )
+    }
+}
+
+public fun PdfEditor.removeAnnotation(page: Long, index: Long) {
+    @Unsafe {
+        editResult(
+            editRemoveAnnotation(handle(), annotationPage(page), editIndex(index)),
+            "remove PDF annotation", Some(page)
+        )
+    }
+}

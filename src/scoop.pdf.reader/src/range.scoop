@@ -1,0 +1,115 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+/** An immutable snapshot. Each successful read returns exactly count bytes.
+ * The reader owns the source from the start of openPdfRange until failure or close. */
+public interface PdfRangeSource : Closeable {
+    public val length: Long
+    public fun read(offset: Long, count: Long): Array<Byte>
+}
+
+@CLayout
+private struct Need(val offset: Long, val size: Long)
+
+@Extern(name = "scoop_pdf_range_create")
+private fun allocateRanges(length: Long, block: Int): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_range_next")
+private fun nextRange(doc: Ptr<Unit>, query: Int): Need
+
+@Extern(name = "scoop_pdf_range_supply")
+private fun supply(doc: Ptr<Unit>, start: Long, data: Ptr<Byte>, n: Long): Boolean
+
+@Extern(name = "scoop_pdf_range_open")
+private fun finishOpen(doc: Ptr<Unit>, password: Ptr<UInt8>, n: Long): Int
+
+internal class RangeLoader(
+    private val source: PdfRangeSource,
+    private val cancellation: PdfCancellation?
+) : Closeable {
+    private var busy = false
+
+    fun checkIdle() {
+        if (busy) throw IllegalStateException(Some("reentrant access to PDF range source"))
+    }
+
+    fun require(doc: Ptr<Unit>, query: Int, operation: PdfCancellation? = None) {
+        checkIdle()
+        busy = true
+        try {
+            while (true) {
+                checkCancellation(cancellation)
+                checkCancellation(operation)
+                @Unsafe {
+                    val need = nextRange(doc, query)
+                    if (need.offset < 0L)
+                        throw PdfException(PdfError.InvalidDocument, "PDF range progress stalled")
+                    if (need.size == 0L) return
+                    // There is no native mutex, buffer borrow or PDFium frame
+                    // across this call into the transport.
+                    val bytes = source.read(need.offset, need.size)
+                    checkCancellation(cancellation)
+                    checkCancellation(operation)
+                    if (bytes.size != need.size)
+                        throw PdfException(PdfError.InputFailure, "short PDF range read")
+                    val ok = bytes
+                        .withDataPointer { data, n ->
+                            @Unsafe {
+                                return@withDataPointer supply(doc, need.offset, data, n)
+                            }
+                        }
+                    if (!ok) throw PdfException(PdfError.BackendFailure, "store PDF range")
+                }
+            }
+        } finally {
+            busy = false
+        }
+    }
+
+    public override fun close() {
+        source.close()
+    }
+}
+
+/** Sparse provider. PDFium decides which blocks are needed. Certain unoptimized
+ * files and explicit requests for document-wide metadata can require all bytes. */
+public fun openPdfRange(
+    source: PdfRangeSource,
+    options: PdfOpenOptions = PdfOpenOptions(),
+    blockSize: Int = 65536
+): PdfDocument {
+    val loader = RangeLoader(source, options.cancellation)
+    try {
+        if (blockSize < 4096 || blockSize > 1048576) invalid("PDF block size out of bounds")
+        val size = source.length
+        if (size <= 0L) throw PdfException(PdfError.InvalidDocument, "empty PDF source")
+        checkLimits(
+            size <= options.limits.maxInputBytes && size <= Int.MAX_VALUE.toLong(),
+            "PDF range source exceeds limit"
+        )
+        return openSource(options, Some(loader)) { password ->
+            @Unsafe {
+                val doc = allocateRanges(size, blockSize) ?:
+                    throw PdfException(PdfError.BackendFailure, "allocate PDF range reader")
+                try {
+                    loader.require(doc, -1)
+                    val code = password
+                        .withUtf8Bytes { pass, length ->
+                            @Unsafe {
+                                return@withUtf8Bytes finishOpen(doc, pass, length)
+                            }
+                        }
+                    if (code != 0) throw openFailure(code)
+                    return@openSource Some(doc)
+                } catch (error: Throwable) {
+                    closeDocument(doc)
+                    throw error
+                }
+            }
+        }
+    } catch (error: Throwable) {
+        loader.close()
+        throw error
+    }
+}

@@ -83,7 +83,7 @@ internal fun PdfCaret.x(): Double = (start.x + end.x) * 0.5
 internal fun PdfCaret.y(): Double = (start.y + end.y) * 0.5
 
 // Compare actual insertion edges. A missing caret (e.g. within a shared ligature)
-// never makes up a new stop. Horizontal movement stays on one projected line.
+// never makes up a new stop. Vertical text has a top-to-bottom inline axis.
 private fun physical(
     page: PdfTextPage,
     p: PdfPosition,
@@ -92,14 +92,26 @@ private fun physical(
 ): PdfPosition? {
     val current = page.lineIndex(p) ?: return None
     val horizontal = movement == PdfMovement.Left || movement == PdfMovement.Right
-    val target = if (horizontal)
+    val vertical = page.readingOrder.vertical()
+    val inlineMove = horizontal != vertical
+    val target = if (inlineMove)
         current
-    else if (movement == PdfMovement.Up) current - 1L else current + 1L
+    else {
+        val next = when (page.readingOrder) {
+            case VerticalRightToLeft -> movement == PdfMovement.Left
+            case VerticalLeftToRight -> movement == PdfMovement.Right
+            else -> movement == PdfMovement.Down
+        }
+        if (next) current + 1L else current - 1L
+    }
     if (target < 0L || target >= page.lines.size) return None
     val origin = page.caret(p)
-    val x = if (horizontal) origin?.x() ?: return None else preferredX ?: origin?.x() ?: return None
+    val x = if (!vertical && !inlineMove)
+        preferredX ?: origin?.x() ?: return None
+    else
+        origin?.x() ?: return None
     val y = origin?.y() ?: 0.0
     val line = page.lines[target]
     if (line.start == line.visibleEnd) return Some(page.position(line.start))
-    return page.contours.stop(page, p, movement, target, PdfPoint(x, y), horizontal)
+    return page.contours.stop(page, p, movement, target, PdfPoint(x, y), inlineMove)
 }

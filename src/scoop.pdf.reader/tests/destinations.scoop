@@ -1,0 +1,34 @@
+package scoop.pdf.reader
+
+import scoop.compiler.includeBytes
+import scoop.test.*
+
+@Test
+private class DestinationTest {
+    @Test
+    fun outlineAndLinkTargets() {
+        openPdf(includeBytes("data/navigation.pdf"))
+            .use { doc ->
+                val marks = doc.bookmarks()
+                assertEquals(2L, marks.size)
+                assertEquals("Opening", marks[0L].title)
+                assertEquals("第二", marks[1L].title)
+                assertEquals(1, marks[1L].depth)
+                val target = marks[1L].target
+                assertEquals(1L, target.pageIndex ?: -1L)
+                assertEquals(1.5, target.zoom ?: 0.0)
+                assertEquals(Some(doc.pageInfo(1L).pagePoint(110.0, 220.0)), target.point)
+                val links = doc.links(0L)
+                assertEquals(3L, links.size)
+                assertEquals(1L, links[0L].target.pageIndex ?: -1L)
+                assertEquals("https://example.com/", links[1L].target.uri ?: "")
+                assertTrue(links[2L].target.uri == None)
+                assertTrue(links[2L].target.pageIndex == None)
+                assertEquals(links[0L].target, doc.linkAt(0L, PdfPoint(15.0, 110.0))!!.target)
+                assertTrue(doc.linkAt(0L, PdfPoint(180.0, 110.0))?.target == None)
+                assertEquals(2L, links[1L].quads.size)
+                assertTrue(links[1L].contains(PdfPoint(30.0, 145.0)))
+                assertFalse(links[1L].contains(PdfPoint(30.0, 120.0)))
+            }
+    }
+}

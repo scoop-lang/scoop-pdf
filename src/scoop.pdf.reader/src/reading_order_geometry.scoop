@@ -1,0 +1,270 @@
+package scoop.pdf.reader
+
+import scoop.collections.sortWith
+import scoop.comparisons.comparatorOf
+import scoop.math.abs
+import scoop.math.max
+import scoop.math.min
+
+// All coordinates have already passed through the intrinsic page rotation.
+// A span refers to contiguous graphemes in the visibility-filtered sequence.
+private struct ReadingSpan(
+    val first: Long,
+    val after: Long,
+    val left: Double,
+    val top: Double,
+    val right: Double,
+    val bottom: Double
+) {
+    val height: Double get() = bottom - top
+    val width: Double get() = right - left
+    val center: Double get() = (left + right) * 0.5
+
+    fun union(other: ReadingSpan): ReadingSpan = ReadingSpan(
+        first, other.after,
+        min(left, other.left), min(top, other.top), max(right, other.right), max(
+            bottom,
+            other.bottom
+        )
+    )
+}
+
+private fun envelope(i: Long, q: PdfQuad): ReadingSpan = ReadingSpan(
+    i, i + 1L,
+    min(min(q.p0.x, q.p1.x), min(q.p2.x, q.p3.x)),
+    min(min(q.p0.y, q.p1.y), min(q.p2.y, q.p3.y)),
+    max(max(q.p0.x, q.p1.x), max(q.p2.x, q.p3.x)),
+    max(max(q.p0.y, q.p1.y), max(q.p2.y, q.p3.y))
+)
+
+// Preserve the native order inside a horizontal line fragment, including
+// bidi runs. A line break, separate baseline or wide gutter ends the fragment.
+private fun lineSpans(
+    units: Array<ReadingUnit>,
+    records: Array<PdfCharacter>,
+    vertical: Boolean,
+    cancellation: PdfCancellation?
+): ArrayList<ReadingSpan>? {
+    val spans = ArrayList<ReadingSpan>()
+    var active: ReadingSpan? = None
+    var previous: PdfCharacter? = None
+    for (i in 0L..<units.size) {
+        if (i % 256L == 0L) checkCancellation(cancellation)
+        val unit = units[i]
+        if (unit.kind == ReadingKind.Space) continue
+        if (unit.kind == ReadingKind.Break) {
+            if (active != None) spans.add(active!!)
+            active = None
+            continue
+        }
+        var source = unit.first
+        while (source < unit.after && records[source].quad == None)
+            source += 1L
+        if (source == unit.after) return None
+        val current = records[source]
+        val q = current.quad!!
+        val inlineX = abs(q.p1.x - q.p0.x)
+        val inlineY = abs(q.p1.y - q.p0.y)
+        if (inlineY > 0.25 * inlineX && (!vertical || inlineX > 0.25 * inlineY)) return None
+        val box = envelope(i, q)
+        if (box.width <= 0.0 || box.height <= 0.0) return None
+        if (vertical) {
+            spans.add(box)
+            continue
+        }
+        if (active == None) {
+            active = Some(box)
+        } else {
+            val row = active!!
+            val gap = max(row.left - box.right, box.left - row.right)
+            val overlap = min(row.bottom, box.bottom) - max(row.top, box.top)
+            if (gap >
+                1.8 *
+                max(row.height, box.height) ||
+                overlap <=
+                0.0 ||
+                separated(previous!!, current)
+            ) {
+                spans.add(row)
+                active = Some(box)
+            } else {
+                active = Some(row.union(box))
+            }
+        }
+        previous = Some(current)
+    }
+    if (active != None) spans.add(active!!)
+    return Some(spans)
+}
+
+private fun ArrayList<ReadingSpan>.topDown() {
+    sortWith(
+        comparatorOf<ReadingSpan> { a, b ->
+            val order = a.top.compareTo(b.top)
+            if (order != 0) order else a.first.compareTo(b.first)
+        }
+    )
+}
+
+private class ReadingColumn(val first: ReadingSpan) {
+    val items = ArrayList<ReadingSpan>()
+    var box = first
+    var lineHeight = first.height
+
+    fun append(item: ReadingSpan) {
+        items.add(item)
+        box = box.union(item)
+        lineHeight = max(lineHeight, item.height)
+    }
+
+    fun accepts(item: ReadingSpan, vertical: Boolean): Boolean {
+        if (vertical) {
+            // Compare with the first center to avoid accumulating horizontal
+            // drift across a diagonal line of unrelated glyphs.
+            return abs(first.center - item.center) <= 0.45 * max(first.width, item.width)
+        }
+        return item.left - box.right < 1.5 * max(lineHeight, item.height)
+    }
+
+    fun distinctRows(): Boolean {
+        if (items.size < 2L) return false
+        items.topDown()
+        for (i in 1L..<items.size) {
+            val above = items[i - 1L]
+            val below = items[i]
+            if (above.bottom - below.top > 0.45 * min(above.height, below.height)) return false
+        }
+        return true
+    }
+}
+
+// A single sweep over horizontal intervals finds persistent gutters. Require
+// at least two non-overlapping lines per column and shared vertical coverage.
+// A marginal page number or a lone label cannot establish a column.
+private fun groupColumns(
+    body: ArrayList<ReadingSpan>,
+    vertical: Boolean,
+    cancellation: PdfCancellation?
+): ArrayList<ReadingColumn>? {
+    body
+        .sortWith(
+            comparatorOf<ReadingSpan> { a, b ->
+                val order = if (vertical) a.center.compareTo(b.center) else a.left.compareTo(b.left)
+                if (order != 0) order else a.first.compareTo(b.first)
+            }
+        )
+    checkCancellation(cancellation)
+    val columns = ArrayList<ReadingColumn>()
+    for (item in body) {
+        if (columns.size == 0L || !columns[columns.size - 1L].accepts(item, vertical))
+            columns.add(ReadingColumn(item))
+        columns[columns.size - 1L].append(item)
+    }
+    if (!vertical && columns.size < 2L) return None
+    for (i in 0L..<columns.size) {
+        checkCancellation(cancellation)
+        val column = columns[i]
+        if (!column.distinctRows()) return None
+        if (i > 0L) {
+            val left = columns[i - 1L]
+            val a = left.box
+            val b = column.box
+            if (a.right - b.left > 0.2 * min(a.width, b.width)) return None
+            val shared = min(a.bottom, b.bottom) - max(a.top, b.top)
+            if (shared < min(left.lineHeight, column.lineHeight)) return None
+        }
+    }
+    return Some(columns)
+}
+
+// A row is a line span in a horizontal column, or every glyph in a
+// vertical column. Keep authored indentation and attach authored trailing
+// spaces once. Only synthetic PDFium layout whitespace may be replaced.
+private class ReadingSequence(val units: Array<ReadingUnit>) {
+    private val plan = ArrayList<Long>()
+    private var previousEnd = -1L
+
+    private fun space(i: Long): Boolean = units[i].kind == ReadingKind.Space && !units[i].generated
+
+    fun append(item: ReadingSpan, startsRow: Boolean) {
+        if (startsRow && previousEnd >= 0L) {
+            val keep = previousEnd < units.size && units[previousEnd].kind == ReadingKind.Break
+            plan.add(if (keep) previousEnd else -1L)
+        }
+        var first = item.first
+        var after = item.after
+        while (after < units.size && space(after))
+            after += 1L
+        var candidate = first
+        while (candidate > 0L && space(candidate - 1L))
+            candidate -= 1L
+        if (candidate == 0L || units[candidate - 1L].kind == ReadingKind.Break) first = candidate
+        for (i in first..<after)
+            plan.add(i)
+        previousEnd = after
+    }
+
+    fun finish(): Array<Long> = plan.toArray()
+}
+
+internal fun readingPlan(
+    units: Array<ReadingUnit>,
+    records: Array<PdfCharacter>,
+    order: PdfReadingOrder,
+    cancellation: PdfCancellation?
+): Array<Long>? {
+    if (order == PdfReadingOrder.Native) return None
+    val vertical = order.vertical()
+    val spans = lineSpans(units, records, vertical, cancellation) ?: return None
+    if (spans.size < 2L) return None
+    var full = spans[0L]
+    for (item in spans)
+        full = full.union(item)
+    val body = ArrayList<ReadingSpan>()
+    val spanning = ArrayList<ReadingSpan>()
+    for (item in spans) {
+        if (!vertical && item.width >= 0.75 * full.width) spanning.add(item) else body.add(item)
+    }
+    if (body.size == 0L) return None
+    val columns = groupColumns(body, vertical, cancellation) ?: return None
+    var area = columns[0L].box
+    for (column in columns)
+        area = area.union(column.box)
+    val ordered = ReadingSequence(units)
+    spanning.topDown()
+    // A full-width title or footer can stay outside the columns. If a
+    // spanning block intersects their interior the reading flow is ambiguous.
+    for (item in spanning) {
+        if (item.bottom <= area.top)
+            ordered.append(item, true)
+        else if (item.top < area.bottom) return None
+    }
+    val reverse = order ==
+        PdfReadingOrder.ColumnsRightToLeft ||
+        order ==
+        PdfReadingOrder.VerticalRightToLeft
+    for (i in 0L..<columns.size) {
+        val column = columns[if (reverse) columns.size - 1L - i else i]
+        for (j in 0L..<column.items.size) {
+            if (j % 256L == 0L) checkCancellation(cancellation)
+            ordered.append(column.items[j], !vertical || j == 0L)
+        }
+    }
+    for (item in spanning) {
+        if (item.top >= area.bottom) ordered.append(item, true)
+    }
+    checkCancellation(cancellation)
+    return Some(ordered.finish())
+}
+
+/** Rotate only the corner labels, retaining the exact polygon. Hit testing
+ * and carets use the first edge as the inline axis, now top to bottom.
+ */
+internal fun verticalQuad(q: PdfQuad): PdfQuad {
+    val x = q.p1.x - q.p0.x
+    val y = q.p1.y - q.p0.y
+    if (abs(y) > abs(x)) {
+        return if (y > 0.0) q else PdfQuad(q.p2, q.p3, q.p0, q.p1)
+    }
+    return if (q.p2.y > q.p1.y) PdfQuad(q.p1, q.p2, q.p3, q.p0) else PdfQuad(q.p3, q.p0, q.p1, q.p2)
+}

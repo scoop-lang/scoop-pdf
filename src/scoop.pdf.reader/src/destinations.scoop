@@ -1,0 +1,214 @@
+package scoop.pdf.reader
+
+import scoop.pdf.*
+
+/** Destinations use zero-based pages and display coordinates, after crop and intrinsic rotation.
+ * URIs are untrusted data. The caller decides whether to open one, after user confirmation. */
+public struct PdfLinkTarget(
+    val pageIndex: Long? = None,
+    val point: PdfPoint? = None,
+    val zoom: Double? = None,
+    val uri: String? = None,
+    val fit: PdfDestinationFit = PdfDestinationFit.Unspecified
+)
+
+public enum PdfDestinationFit {
+    Unspecified, Position, Page, Width, Height, Rectangle, Content, ContentWidth, ContentHeight
+}
+
+/** Preorder snapshot. Children immediately follow their parent with depth increased by one. */
+public struct PdfBookmark(val title: String, val depth: Int, val target: PdfLinkTarget)
+
+private fun side(a: PdfPoint, b: PdfPoint, p: PdfPoint): Double = (b.x - a.x) *
+    (p.y - a.y) -
+    (b.y - a.y) *
+    (p.x - a.x)
+
+private fun triangle(p: PdfPoint, a: PdfPoint, b: PdfPoint, c: PdfPoint): Boolean {
+    val area = side(a, b, c)
+    if (!area.isFinite() || area == 0.0) return false
+    val x = side(a, b, p)
+    val y = side(b, c, p)
+    val z = side(c, a, p)
+    return (x >= 0.0 && y >= 0.0 && z >= 0.0) || (x <= 0.0 && y <= 0.0 && z <= 0.0)
+}
+
+/** All geometry uses PDF user coordinates. A wrapped link may have one quad per line. */
+public struct PdfLink(
+    val bounds: PdfBox,
+    val target: PdfLinkTarget,
+    val quads: Array<PdfQuad> = [],
+    val hidden: Boolean = false
+) {
+    public fun contains(point: PdfPoint): Boolean {
+        if (hidden ||
+            !point.x.isFinite() ||
+            !point.y.isFinite() ||
+            point.x <
+            bounds.left ||
+            point.x >
+            bounds.right ||
+            point.y <
+            bounds.bottom ||
+            point.y >
+            bounds.top
+        )
+            return false
+        if (quads.size == 0L) return true
+        // The union of the four triangles is independent of whether a writer
+        // emitted perimeter order or the common top-left, top-right, bottom pair.
+        for (q in quads) {
+            if (triangle(point, q.p0, q.p1, q.p2) ||
+                triangle(point, q.p0, q.p1, q.p3) ||
+                triangle(point, q.p0, q.p2, q.p3) ||
+                triangle(point, q.p1, q.p2, q.p3)
+            )
+                return true
+        }
+        return false
+    }
+}
+
+@CLayout
+private struct LinkArea(
+    val x1: Float,
+    val y1: Float,
+    val x2: Float,
+    val y2: Float,
+    val x3: Float,
+    val y3: Float,
+    val x4: Float,
+    val y4: Float
+) {
+    fun quad(): PdfQuad = PdfQuad(
+        PdfPoint(x1.toDouble(), y1.toDouble()), PdfPoint(x2.toDouble(), y2.toDouble()),
+        PdfPoint(x3.toDouble(), y3.toDouble()), PdfPoint(x4.toDouble(), y4.toDouble())
+    )
+}
+
+@CLayout
+private struct Destination(
+    val bounds: PdfBox,
+    val x: Double,
+    val y: Double,
+    val zoom: Double,
+    val page: Int,
+    val flags: Int,
+    val depth: Int,
+    val mode: Int,
+    val areas: Int,
+    val hidden: Int
+)
+
+@Extern(name = "scoop_pdf_navigation")
+private fun navigation(doc: Ptr<Unit>, page: Int, budget: Long): Ptr<Unit>?
+
+@Extern(name = "scoop_pdf_nav_count")
+private fun entries(nav: Ptr<Unit>): Long
+
+@Extern(name = "scoop_pdf_nav_entry")
+private fun entry(nav: Ptr<Unit>, i: Long): Destination
+
+@Extern(name = "scoop_pdf_nav_quad")
+private fun area(nav: Ptr<Unit>, i: Long, index: Int): LinkArea
+
+@Extern(name = "scoop_pdf_nav_string")
+private fun navString(nav: Ptr<Unit>, i: Long, uri: Boolean, out: Ptr<Byte>, n: Long): Long
+
+@Extern(name = "scoop_pdf_nav_drop")
+private fun dropNav(nav: Ptr<Unit>)
+
+private fun label(nav: Ptr<Unit>, i: Long, uri: Boolean): String {
+    @Unsafe {
+        val probe = MutableArray<Byte>(1L) { _ -> 0.toByte() }
+        val size = probe
+            .withDataPointer { p, _ ->
+                @Unsafe {
+                    return@withDataPointer navString(nav, i, uri, p, 0L)
+                }
+            }
+        if (size < 2L) return ""
+        val bytes = MutableArray<Byte>(size) { _ -> 0.toByte() }
+        bytes
+            .withDataPointer { p, n ->
+                @Unsafe {
+                    navString(nav, i, uri, p, n)
+                }
+            }
+        if (!uri) return decodeField(bytes)
+        for (j in 0L..<size - 1L) {
+            val c = bytes[j].toInt() and 255
+            if (c < 32 || c == 127) return ""
+        }
+        return String.fromUtf8(Array<Byte>(size - 1L) { j -> bytes[j] })
+    }
+}
+
+private fun fit(mode: Int): PdfDestinationFit = when (mode) {
+    case 1 -> PdfDestinationFit.Position
+    case 2 -> PdfDestinationFit.Page
+    case 3 -> PdfDestinationFit.Width
+    case 4 -> PdfDestinationFit.Height
+    case 5 -> PdfDestinationFit.Rectangle
+    case 6 -> PdfDestinationFit.Content
+    case 7 -> PdfDestinationFit.ContentWidth
+    case 8 -> PdfDestinationFit.ContentHeight
+    else -> PdfDestinationFit.Unspecified
+}
+
+private fun PdfDocument.resolve(d: Destination, uri: String): PdfLinkTarget {
+    if (uri != "") return PdfLinkTarget(uri = Some(uri))
+    val index = d.page.toLong()
+    if (index < 0L || index >= pageCount) return PdfLinkTarget()
+    val point = if (d.flags == 0)
+        None
+    else {
+        val page = pageInfo(index)
+        val x = if ((d.flags and 1) != 0) d.x else page.effectiveBox.left
+        val y = if ((d.flags and 2) != 0) d.y else page.effectiveBox.top
+        Some(page.pagePoint(x, y))
+    }
+    val zoom = if (d.zoom > 0.0) Some(d.zoom) else None
+    return PdfLinkTarget(Some(index), point, zoom, fit = fit(d.mode))
+}
+
+private fun PdfDocument.visit(
+    doc: Ptr<Unit>,
+    page: Int,
+    accept: (Destination, String, PdfLinkTarget, Array<PdfQuad>) -> Unit
+) {
+    @Unsafe {
+        val nav = navigation(doc, page, limits.maxTextBytesPerPage) ?:
+            throw PdfException(PdfError.InvalidDocument, "read PDF navigation within limits")
+        try {
+            checkInput(doc)
+            val count = entries(nav)
+            for (i in 0L..<count) {
+                val d = entry(nav, i)
+                val title = if (page < 0) label(nav, i, false) else ""
+                val regions = Array<PdfQuad>(d.areas.toLong()) { j ->
+                    @Unsafe {
+                        return@Array area(nav, i, j.toInt()).quad()
+                    }
+                }
+                accept(d, title, resolve(d, label(nav, i, true)), regions)
+            }
+        } finally {
+            dropNav(nav)
+        }
+    }
+}
+
+internal fun PdfDocument.readBookmarks(doc: Ptr<Unit>): Array<PdfBookmark> {
+    val result = ArrayList<PdfBookmark>()
+    visit(doc, -1) { d, title, target, _ -> result.add(PdfBookmark(title, d.depth, target)) }
+    return result.toArray()
+}
+
+internal fun PdfDocument.readLinks(doc: Ptr<Unit>, page: Long): Array<PdfLink> {
+    val result = ArrayList<PdfLink>()
+    visit(doc, page.toInt()) { d, _, target, regions ->
+        if (d.bounds.valid()) result.add(PdfLink(d.bounds, target, regions, d.hidden != 0))
+    }
+    return result.toArray()
+}

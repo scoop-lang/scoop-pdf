@@ -11,6 +11,10 @@ public class PdfCancellation public constructor(private val parent: PdfCancellat
                 current = current.parent ?: return false
             return true
         }
+    /** Check before initiating blocking I/O, and again before committing its result. */
+    public fun throwIfCancelled() {
+        if (isCancelled) throw PdfCancelledException()
+    }
     public fun cancel() {
         requested.store(true, MemoryOrder.Release)
     }
@@ -21,5 +25,5 @@ public class PdfCancelledException internal constructor() :
     Exception(Some("PDF operation cancelled"))
 
 internal fun checkCancellation(token: PdfCancellation?) {
-    if (token?.isCancelled ?: false) throw PdfCancelledException()
+    token?.throwIfCancelled()
 }
