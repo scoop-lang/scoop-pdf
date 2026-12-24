@@ -3,7 +3,12 @@
 import hashlib
 
 ASSETS = {
+    "convert.mjs",
+    "documents.mjs",
     "engine.mjs",
+    "ofd-worker.mjs",
+    "ofd.svg",
+    "coast.ofd",
     "icons.mjs",
     "pages.mjs",
     "queue.mjs",
@@ -20,6 +25,11 @@ ASSETS = {
     "engine.web/native.wasm",
     "engine.web/resources.json",
     "engine.web/NotoSansCJKsc-Regular.otf",
+    "ofd.web/app.mjs",
+    "ofd.web/app.wasm",
+    "ofd.web/native.mjs",
+    "ofd.web/native.wasm",
+    "ofd.web/resources.json",
     "licenses/index.html",
     "licenses/notices.zip",
     "licenses/Noto-LICENSE.txt",

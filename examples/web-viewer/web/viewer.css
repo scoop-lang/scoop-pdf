@@ -50,6 +50,7 @@ header > * { display: flex; align-items: center; gap: 5px; min-width: 0; }
 #open, #password button[value=ok] { color: white; background: var(--accent); padding: 8px 15px;
   font-weight: 500; margin-left: 10px; height: 36px; box-shadow: 0 1px 2px #153f7f26; }
 #open i { margin-right: 8px; }
+#open span { margin-left: .35em; }
 #open:hover:not(:disabled), #password button[value=ok]:hover { background: #0b58c6; }
 
 main { display: flex; height: calc(100% - var(--top)); position: relative; }
@@ -104,6 +105,9 @@ aside { display: flex; flex-direction: column; width: var(--sidebar); flex: none
 [popover] svg { color: var(--quiet); }
 #loading, #notice, #copy { display: flex; gap: 9px; align-items: center; padding: 10px 15px;
   position: absolute; left: 50%; transform: translate(-50%, -50%); top: 45%; z-index: 4; }
+#stop-ofd { padding: 3px 7px; color: var(--accent); }
+#loading { width: max-content; max-width: 92vw; }
+#ofd-info { max-width: 215px; line-height: 1.6; }
 .spinner { width: 17px; height: 17px; border: 2px solid #d2e5ff; border-top-color: var(--accent);
   border-radius: 50%; animation: spin .9s linear infinite; }
 @keyframes spin { to { transform: rotate(1turn); } }

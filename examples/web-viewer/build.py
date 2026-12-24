@@ -103,7 +103,8 @@ def notices(work, bundle, sdk, dependencies):
                 ZipInfo(name), path.read_bytes(), compress_type=ZIP_DEFLATED
             )
 
-        add("Cone.lock", work / "project/Cone.lock")
+        add("pdf/Cone.lock", work / "engine/Cone.lock")
+        add("ofd/Cone.lock", work / "ofd/Cone.lock")
         add("Noto-LICENSE.txt", work / "Noto-LICENSE.txt")
         add("scoop/VERSION", sdk / "VERSION")
         for license_file in sorted(ROOT.glob("LICENSE-*")):
@@ -122,20 +123,23 @@ def notices(work, bundle, sdk, dependencies):
                 ):
                     add(f"{name}/{rel.as_posix()}", path)
         included = archive.namelist()
-        for prefix in ("scoop.pdf.reader/licenses/pdfium/", "scoop/"):
+        for prefix in (
+            "scoop.pdf.reader/licenses/pdfium/",
+            "scoop.graphics/licenses/skia/",
+            "scoop.compression/licenses/",
+            "scoop/",
+        ):
             if not any(
                 name.startswith(prefix) and name != "scoop/VERSION" for name in included
             ):
                 raise ValueError(f"Missing notices for {prefix}")
 
 
-def compile_viewer(work, bundle, offline):
-    sdk = toolchain()
-    project = work / "project"
+def compile_module(name, source, work, bundle, sdk, cache, offline):
+    project = work / name
     for subdir in ("src", "native"):
-        shutil.copytree(HERE / subdir, project / subdir)
-    shutil.copyfile(HERE / "Cone.toml", project / "Cone.toml")
-    cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", work / "packages")).resolve()
+        shutil.copytree(source / subdir, project / subdir)
+    shutil.copyfile(source / "Cone.toml", project / "Cone.toml")
     flags = ["--target", TARGET, "--sysroot", sdk]
     # resolve prepares the source tree. fetch also materializes the locked
     # target-specific static PDFium archive used by the frozen build.
@@ -145,7 +149,12 @@ def compile_viewer(work, bundle, offline):
     for command in ("resolve", "fetch"):
         subprocess.run(["scoop", "pm", command, project, *pm_flags], check=True)
     dependencies = packages(project, cache)
-    pdfium_headers(dependencies["scoop.pdf.reader"], project / "native")
+    resources = []
+    if name == "engine":
+        pdfium_headers(dependencies["scoop.pdf.reader"], project / "native")
+        # Both modules use this URL. Don't ship a second copy of the 16 MiB font.
+        resources = ["--web-resource", work / FONT]
+    output = work / f"{name}.web"
     subprocess.run(
         [
             "scoop",
@@ -156,22 +165,33 @@ def compile_viewer(work, bundle, offline):
             cache,
             "--frozen",
             "--release",
-            "--web-resource",
-            work / FONT,
+            *resources,
             "-o",
-            work / "engine.web",
+            output,
         ],
         check=True,
     )
     # Scoop also writes lock files and build records next to the output.
     # Only the public Web application directory belongs in the release.
-    shutil.copytree(work / "engine.web", bundle / "engine.web")
+    shutil.copytree(output, bundle / output.name)
+    return dependencies
+
+
+def compile_viewer(work, bundle, offline):
+    sdk = toolchain()
+    cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", work / "packages")).resolve()
+    dependencies = {}
+    for name, source in (("engine", HERE), ("ofd", HERE / "ofd")):
+        graph = compile_module(name, source, work, bundle, sdk, cache, offline)
+        for package, path in graph.items():
+            if dependencies.setdefault(package, path) != path:
+                raise ValueError(f"Different versions of {package} in the two modules")
     notices(work, bundle, sdk, dependencies)
 
 
 def stage(site, bundle):
     for path in (HERE / "web").iterdir():
-        if path.suffix in (".mjs", ".css", ".svg"):
+        if path.suffix in (".mjs", ".css", ".svg", ".ofd"):
             shutil.copyfile(path, bundle / path.name)
     shutil.copyfile(HERE.parent / "preview/src/guide.pdf", bundle / "guide.pdf")
     release = "releases/" + release_id(bundle)

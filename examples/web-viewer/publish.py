@@ -21,6 +21,7 @@ TYPES = {
     ".json": "application/json",
     ".otf": "font/otf",
     ".pdf": "application/pdf",
+    ".ofd": "application/ofd",
     ".txt": "text/plain; charset=utf-8",
     ".zip": "application/zip",
 }

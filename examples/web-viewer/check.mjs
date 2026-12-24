@@ -43,6 +43,29 @@ try {
   assert.equal(run("measure", [1]).width, 636);
   assert(run("render", [2, 0.25]).pixels.length > 0);
   console.log("Verified linked PDFium, CJK pixels, navigation, selection, search and failed-open recovery");
+
+  // Convert with the separately linked program, then feed the result through
+  // the exact same reader. Text extraction does not prove visible glyphs.
+  const { convert } = await import(new URL("convert.mjs", base));
+  const font = await readFile(new URL("engine.web/NotoSansCJKsc-Regular.otf", base));
+  const input = await readFile(new URL("coast.ofd", base));
+  const pdf = await convert(input, font);
+  assert.equal(pdf.warnings, 0);
+  assert.equal(pdf.diagnostics, 0);
+  assert.equal(engine.run({ kind: "open", data: pdf.data }).pages, 1);
+  assert.equal(run("find", [0], "近岸潮位观测单").value, 1);
+  assert(run("select", [0, 55, 105, 0, 185, 105, 3]).text.includes("近岸潮位观测单"));
+  const sheet = run("render", [0, 1]);
+  let heading = 0;
+  for (let y = 91; y < 119; y++) {
+    for (let x = 50; x < 254; x++) {
+      if (sheet.pixels[4 * (y * sheet.columns + x)] < 100) heading++;
+    }
+  }
+  assert(heading > 500, "Missing OFD title glyphs");
+  assert.equal((await convert(new Uint8Array([1, 2, 3]), font)).error, "invalid");
+  assert.equal(run("find", [0], "近岸潮位观测单").value, 1);
+  console.log("Verified OFD conversion, rendering, text selection and failure recovery");
 } finally {
   engine.close();
   await engine.done;

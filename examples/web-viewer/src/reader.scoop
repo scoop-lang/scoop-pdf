@@ -23,7 +23,7 @@ internal class Reader : Closeable {
             PdfOpenOptions(
                 password = if (key == "") None else Some(key),
                 limits = PdfReadLimits(
-                    maxInputBytes = 67108864L, maxPages = 10000L,
+                    maxInputBytes = maxDocumentBytes.toLong(), maxPages = 10000L,
                     maxPixels = 6000000L, maxCharsPerPage = 150000L
                 )
             )
