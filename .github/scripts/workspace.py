@@ -1,19 +1,20 @@
 """Test local workspace members and resolve only third-party code from the registry."""
 
 import argparse
-from contextlib import nullcontext
 import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import sys
 import tempfile
 import tomllib
+from contextlib import nullcontext
+from pathlib import Path
 
+from integration import run_android_tests, test_environment
 from native import headers, pdfium, version_for
-from integration import test_environment
 
+ANDROID = "aarch64-linux-android"
 WEB = "wasm32-unknown-wasmgc"
 
 
@@ -36,6 +37,7 @@ def prepare_inputs(projects, work, archive_dir=None, target=None):
     sdk = work / "sysroot"
     shutil.copytree(root, sdk)
     facts = {
+        ANDROID: {"os": "android", "arch": "aarch64", "env": "bionic"},
         WEB: {"os": "none", "arch": "wasm32", "env": "wasmgc"},
         "x86_64-unknown-linux-gnu": {"os": "linux", "arch": "x86_64", "env": "gnu"},
         "x86_64-pc-windows-msvc-ucrt": {
@@ -69,8 +71,17 @@ def test(projects, args, work):
     )
     if args.suite in ("all", "libraries"):
         test_libraries(driver, projects, args.target, sdk_args, library_args)
+        if args.device:
+            base = Path("target") / ANDROID / "release" / "scoop"
+            products = [
+                base / data["cone"]["name"] / "tests" / data["cone"]["name"]
+                for data in projects.values()
+            ]
+            run_android_tests(args.device, products)
     if args.suite == "desktop" or (
-        args.suite == "all" and sys.platform == "linux" and args.target != WEB
+        args.suite == "all"
+        and sys.platform == "linux"
+        and args.target not in (ANDROID, WEB)
     ):
         exercise_examples(driver, projects, work, args.target, sdk_args + library_args)
 
@@ -87,15 +98,16 @@ def test_libraries(driver, projects, target, sdk_args, library_args):
         subprocess.run(
             [driver, "check", "--workspace", "--release", *sdk_args], check=True
         )
+        command = [driver, "test", "--workspace", "--release", *sdk_args, *library_args]
+        if target == ANDROID:
+            command.append("--no-run")
         environment = (
-            nullcontext(None) if target == WEB else test_environment(Path.cwd())
+            nullcontext(None)
+            if target in (WEB, ANDROID)
+            else test_environment(Path.cwd())
         )
         with environment as env:
-            subprocess.run(
-                [driver, "test", "--workspace", "--release", *sdk_args, *library_args],
-                check=True,
-                env=env,
-            )
+            subprocess.run(command, check=True, env=env)
     finally:
         workspace.write_bytes(original)
 
@@ -141,7 +153,14 @@ def build_examples(driver, projects, work, target, sdk_args):
     # Compile the shared dependency graph once. Window timeouts cover only execution.
     root, cones = stage_examples(projects, work, ["roundtrip", "viewer", "preview"])
     subprocess.run(
-        [driver, "build", "--workspace", "--release", "--enable-stack-trace=true", *sdk_args],
+        [
+            driver,
+            "build",
+            "--workspace",
+            "--release",
+            "--enable-stack-trace=true",
+            *sdk_args,
+        ],
         cwd=root,
         check=True,
     )
@@ -201,9 +220,15 @@ def main():
     commands.add_parser("tags")
     run = commands.add_parser("test")
     run.add_argument("--target", required=True)
+    run.add_argument("--device", help="Run Android library tests on this adb serial")
     run.add_argument("--archive-dir", type=Path)
     run.add_argument("--suite", choices=("all", "libraries", "desktop"), default="all")
     args = parser.parse_args()
+    if args.command == "test":
+        if args.device and args.target != ANDROID:
+            parser.error("--device requires an Android target")
+        if args.target == ANDROID and args.suite == "desktop":
+            parser.error("Desktop examples cannot run on Android")
     projects = members()
     if args.command == "tags":
         validate_release_targets(projects)

@@ -1,14 +1,16 @@
 """Temporary inputs for the native PDF tests. No private material enters the checkout."""
 
-from contextlib import contextmanager
 import http.server
+import json
 import os
-from pathlib import Path
 import re
 import shutil
 import subprocess
 import tempfile
 import threading
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from uuid import uuid4
 
 
 @contextmanager
@@ -97,3 +99,45 @@ def origin(project):
 def test_environment(project):
     with identity(project) as pem, origin(project) as url:
         yield dict(os.environ, SCOOP_PDF_TEST_IDENTITY=pem, SCOOP_PDF_TEST_ORIGIN=url)
+
+
+def run_android_tests(device, products):
+    """Run the linked suites with a device loopback port and disposable PEM files."""
+
+    def adb(*args, **kwargs):
+        return subprocess.run(
+            ["adb", "-s", device, *args], check=True, text=True, **kwargs
+        )
+
+    folder = "/data/local/tmp/scoop-pdf-" + uuid4().hex
+    with identity(Path.cwd()) as pem, origin(Path.cwd()) as url, ExitStack() as cleanup:
+        host_port = url.rsplit(":", 1)[1]
+        port = int(
+            adb("reverse", "tcp:0", f"tcp:{host_port}", capture_output=True).stdout
+        )
+        cleanup.callback(adb, "reverse", "--remove", f"tcp:{port}")
+        adb("shell", "mkdir", folder)
+        cleanup.callback(adb, "shell", "rm", "-r", folder)
+        adb("push", pem + "/.", folder)
+        for binary in products:
+            adb("push", binary, folder + "/suite")
+            try:
+                adb(
+                    "shell",
+                    f"cd {folder} && chmod 700 suite && "
+                    f"SCOOP_PDF_TEST_IDENTITY={folder} "
+                    f"SCOOP_PDF_TEST_ORIGIN=http://127.0.0.1:{port} "
+                    f"SCOOP_TEST_RUN_DIR={folder} SCOOP_TEST_NOCAPTURE=1 ./suite",
+                    timeout=300,
+                )
+            except subprocess.CalledProcessError:
+                adb("shell", "cat", folder + "/events.jsonl")
+                raise
+            events = adb("shell", "cat", folder + "/events.jsonl", capture_output=True)
+            cases = [json.loads(line) for line in events.stdout.splitlines()]
+            count = sum(e["event"] == "end" for e in cases)
+            if not count or cases[-1]["event"] != "complete":
+                raise AssertionError(f"Incomplete test run: {binary.name}")
+            print(f"{binary.name}: {count} tests passed", flush=True)
+        # The signing case skips when the host fixture is not installed.
+        adb("shell", "test", "-s", folder + "/countersigned.pdf")

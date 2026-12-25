@@ -22,6 +22,10 @@ openRemotePdf(url).use { doc ->
 - 默认块大小为 64 KiB，可选 4 KiB 至 1 MiB。总输入默认不超过 128 MiB。元数据、书签、全文检索、缺少线性化信息或引用分散的文件都可能需要读取完整内容。块由各文档缓存至关闭。
 - 打开时传入的取消标记管理整份分段来源，单独的文字、搜索、复制和渲染请求可再传入操作标记。在读块前后检查取消，正在进行的 HTTP 请求受 60 秒总超时和 15 秒读取空闲超时约束。
 
+## Android 宿主
+
+在清单声明 `android.permission.INTERNET`。HTTPS 连接使用系统证书时，先在宿主 JNI 入口按 [scoop.tls 的 Android 说明](https://github.com/scoop-lang/scoop-base-cones/tree/main/src/scoop.tls#android-的系统信任)注册 Java VM。应用需直接依赖 `scoop.tls` 和 `scoop.jni` 才能调用注册接口。网络读取仍在工作线程中完成。
+
 ## HarmonyOS 构建
 
 远程入口通过 `scoop.http.client` 和 `scoop.tls` 使用系统证书校验。已用 Native SDK 26.0.1.120 链接包含 HTTPS、签名、阅读器和生成器的程序。Scoop 0.1.10 的鸿蒙组件中，26.0.0.105 的头文件声明了 `OH_NetStack_CreateAndVerifySortedCertChain` 和 `OH_NetStack_FreeCertChain`，但配套的 `libnet_ssl.so` 缺少这两个导出。若使用该组件，请指定完整的配套 SDK。在应用目录中运行下列命令，`OHOS_NATIVE` 指向 SDK 的 `openharmony/native` 目录。

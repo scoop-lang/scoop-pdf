@@ -24,7 +24,7 @@
 
 ## 支持的目标
 
-声明平台清单的包均与 `scoop.ui` 使用相同的 11 个目标。纯值包 `scoop.pdf` 无平台限制。[发布计划](../.github/scripts/workspace.py)核对每份清单和[SDK 锁](../scripts/pdfium.lock.json)的集合相等。
+声明平台清单的包均与 `scoop.ui` 使用相同的 12 个目标。纯值包 `scoop.pdf` 无平台限制。[发布计划](../.github/scripts/workspace.py)核对每份清单和[SDK 锁](../scripts/pdfium.lock.json)的集合相等。
 
 | 平台 | 目标 | 运行时边界 |
 | --- | --- | --- |
@@ -32,10 +32,13 @@
 | iOS | `aarch64-apple-ios`、`aarch64-apple-ios-sim` | 设备、模拟器各用自己的归档。宿主提供文档选择和沙箱访问 |
 | Linux | `aarch64-unknown-linux-gnu`、`x86_64-unknown-linux-gnu` | 阅读与生成可无窗口运行。桌面示例使用 GTK |
 | Windows | `x86_64-pc-windows-msvc-ucrt`、`x86_64-w64-windows-llvm-mingw-msvcrt`、`x86_64-w64-windows-llvm-mingw-ucrt` | 不同工具链与 CRT 的静态包分别锁定。文件使用宽字符路径 |
+| Android | `aarch64-linux-android` | ARM64、API 30 及以上。使用应用有权读取的文件或传入文档字节。网络权限和 HTTPS 信任见[远程阅读](../src/scoop.pdf.remote/README.md#android-宿主) |
 | HarmonyOS | `aarch64-unknown-linux-ohos` | 使用 HarmonyOS SDK 的原生 ABI，由应用适配窗口和权限。HTTPS 需提供[含系统证书链校验接口的原生 SDK](../src/scoop.pdf.remote/README.md#harmonyos-构建) |
 | Web | `wasm32-unknown-wasmgc` | 同步读取内存或已准备的区间。宿主对接网络和 CMS 服务。UI 在事件循环逐个执行任务 |
 
-跨目标编译、在目标平台启动和交互验收是三种不同的证据。普通 PR 在 Linux x64、Linux ARM64 和 Windows MSVC 运行原生测试，在两个 Linux 目标启动桌面示例，另用 Ubuntu 上的 Emscripten 和 Node 运行 WebAssembly 测试。使用已装好 Wasm SDK 的 Scoop 工具链、Emscripten 7.0.5 和 Node 26 可通过 `python3.13 .github/scripts/workspace.py test --target wasm32-unknown-wasmgc` 在本机复现。Linux 测试分为 `--suite libraries` 与 `--suite desktop`。后者在临时工作区一次构建全部示例，用 MuPDF 回读生成结果，随后在 Xvfb 上分别启动阅读器与预览应用。窗口的超时从实际启动进程时计算。CI 的无头显示服务器不覆盖设备触控、浏览器调度延迟或系统文件面板。
+跨目标编译、在目标平台启动和交互验收是三种不同的证据。普通 PR 在 Linux x64、Linux ARM64 和 Windows MSVC 运行原生测试，在两个 Linux 目标启动桌面示例，另用 Ubuntu 上的 Emscripten 和 Node 运行 WebAssembly 测试。Ubuntu 上同时交叉链接 Android ARM64 的全部库测试。用[本地设备命令](../README.md#android-arm64)可验证签署、分段读取、页面渲染及导出。使用已装好 Wasm SDK 的 Scoop 工具链、Emscripten 7.0.5 和 Node 26 可通过 `python3.13 .github/scripts/workspace.py test --target wasm32-unknown-wasmgc` 在本机复现。Linux 测试分为 `--suite libraries` 与 `--suite desktop`。后者在临时工作区一次构建全部示例，用 MuPDF 回读生成结果，随后在 Xvfb 上分别启动阅读器与预览应用。窗口的超时从实际启动进程时计算。CI 的无头显示服务器不覆盖设备触控、浏览器调度延迟或系统文件面板。
+
+使用 Scoop 0.1.12、NDK 30 和 PDFium v0.3.2，在 ARM64 模拟器的 API 30、API 35（16 KiB 内存页）与 API 36 上分别运行了八个包的 108 项测试。远程阅读首屏传输 4096 / 44625 字节，双签名文件可回读。API 36 的双页读写示例另用 MuPDF 核对了文字、尺寸、图像与矢量绘制结果。
 
 ## 已有项目的图形依赖
 

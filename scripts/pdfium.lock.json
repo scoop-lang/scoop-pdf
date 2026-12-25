@@ -1,11 +1,12 @@
 {
-  "release": "v0.3.1",
+  "release": "v0.3.2",
   "revision": "2be387ab2df44893ceeafda0a692c20c48bad941",
   "version": "162.0.8230.0",
   "sha256": {
     "aarch64-apple-darwin": "ed0e460e00a40830b5a3155edd6e49a0248cbf62a3ec2115b13cdd0922e44f46",
     "aarch64-apple-ios": "f2f4e827cc1749144a1d8d996308bce51ae9d37e69433c4824b5dbcbc5383e86",
     "aarch64-apple-ios-sim": "03f5e01ebea5861b4d023c55deb083e4c0c315825a989716ae3d31a4b646e2af",
+    "aarch64-linux-android": "97952da2e85ebcc40681ed7a5d386acc3be70fc90176385662c9416a4785ce4c",
     "aarch64-unknown-linux-gnu": "f94c67c12aa26c349118271b9c7031d5b9aa6335b554ca1556e6297b9e86374b",
     "aarch64-unknown-linux-ohos": "3e87652522eb11895ed6378df464e61586c950946d0a76178b18b8e631600cf7",
     "wasm32-unknown-wasmgc": "2d24f45014a957404ceb553e1d6b123bb1fbe152a9265834796925e1b90ab888",

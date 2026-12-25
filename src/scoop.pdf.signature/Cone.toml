@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.signature"
-version = "0.1.0"
+version = "0.1.1"
 kind = "library"
 description = "PDF 增量签名、CMS 完整性验证与证书信任判定"
 categories = ["graphics", "text"]
@@ -18,6 +18,7 @@ supported-targets = [
     "aarch64-apple-darwin",
     "aarch64-apple-ios",
     "aarch64-apple-ios-sim",
+    "aarch64-linux-android",
     "aarch64-unknown-linux-gnu",
     "aarch64-unknown-linux-ohos",
     "wasm32-unknown-wasmgc",
@@ -33,24 +34,24 @@ path = "src"
 
 [[sources]]
 path = "platform/native"
-when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [[test.sources]]
 path = "tests"
 
 [[test.sources]]
 path = "native-tests"
-when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
 "scoop:scoop.std" = "0.1.0"
 "scoop:scoop.pdf" = "0.1.1"
-"scoop:scoop.pdf.reader" = "0.1.1"
-"scoop:scoop.crypto" = { version = "0.1.4", when = { os = ["darwin", "ios", "linux", "hmos", "windows"] } }
+"scoop:scoop.pdf.reader" = "0.1.3"
+"scoop:scoop.crypto" = { version = "0.1.5", when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] } }
 
 [test-dependencies]
-"scoop:scoop.platform" = { version = "0.1.0", when = { os = ["darwin", "ios", "linux", "hmos", "windows"] } }
+"scoop:scoop.platform" = { version = "0.1.7", when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] } }
 "scoop:scoop.test" = "0.1.0"
 
 
@@ -60,8 +61,8 @@ cxx_flags = ["-Wmost", "-Wextra", "-Werror", "-Wno-unused-parameter"]
 
 [[native.include]]
 sysroot = "openssl/include"
-when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [[native.sources]]
 path = "native/cms.cpp"
-when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }

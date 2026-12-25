@@ -7,8 +7,8 @@
 ```toml
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.office.ofd" = "0.1.0"
-"scoop:scoop.pdf.reader" = "0.1.1"
+"scoop:scoop.office.ofd" = "0.1.1"
+"scoop:scoop.pdf.reader" = "0.1.3"
 ```
 
 ```scoop
