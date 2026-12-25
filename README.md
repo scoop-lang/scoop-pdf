@@ -59,7 +59,7 @@ python3.13 .github/scripts/workspace.py test --target aarch64-linux-android --de
 
 测试通过 `adb reverse` 连接本机的 HTTP 分段响应服务，使用临时生成的测试证书和密钥验证签署与回读，结束后清理本次转发和临时设备目录。Android 应用读取远程文件时另见[网络与系统信任](src/scoop.pdf.remote/README.md#android-宿主)。
 
-若从尚未提供 Android 目标的旧工具链升级至 Scoop 0.1.12，已有缓存可能让已发布的 `scoop.pdf 0.1.1` 报 E2004。可先设置 `export SCOOP_PACKAGE_CACHE_DIR="$HOME/.cache/scoop-android-packages"`，再执行上面的工作区命令。直接构建应用也可用 `scoop build --package-cache <新目录>`。
+如果使用 Scoop 0.1.12 和支持 Android 之前的旧缓存，可能会在 `scoop.pdf 0.1.1` 上遇到 E2004。包含 [Scoop #439](https://github.com/scoop-lang/scoop/pull/439) 修复的工具链可以直接复用旧缓存。保留 0.1.12 时，可先设置 `export SCOOP_PACKAGE_CACHE_DIR="$HOME/.cache/scoop-android-packages"`，再执行上面的工作区命令。直接构建应用也可用 `scoop build --package-cache <新目录>`。
 
 [双页读写示例](examples/roundtrip/README.md#android-arm64)可在同一进程用 SkPDF 生成图文、用 PDFium 回读，再用独立的 MuPDF 检查导出的文件。
 
