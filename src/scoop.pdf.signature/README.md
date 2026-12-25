@@ -8,6 +8,8 @@
 - `trusted` 还要求证书链在当前时间通过 OpenSSL 的 CMS 信任校验。传入 `Some(trustPem)` 只使用指定锚点，默认从 OpenSSL 默认信任路径加载。不同系统可用的根证书可能不同。
 - `coversDocument` 表明该签名覆盖当前文件直到末尾。先前有效的签名不能证明后续修订安全。
 
+Android ARM64（API 30+）使用同一 OpenSSL 适配器。PDF 签名验证与远程阅读的 HTTPS 系统信任分开处理。应用需要指定可信签发机构时，可向 `verifyPdfSignatures` 传入 `Some(trustPem)`，也可通过 `verifyPdfSignaturesWith` 接入宿主 CMS 服务。
+
 只有验证成功才提供 signer。reason 来自文件，展示时视为非可信输入。这里不承诺时间戳、吊销状态、合规等级、文档语义无变化或对后续改动的授权判定。签署前应先审阅文档。
 
 所有目标都可以通过 `signPdfWith`、`verifyPdfSignaturesWith` 对接宿主 CMS 服务，异步服务可分开调用 `preparePdfSignature`、`payload` 和 `finish`。Web 不内嵌私钥解析器，通过宿主提供 CMS 能力。原生目标额外提供 PEM 与 OpenSSL 适配器。

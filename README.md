@@ -17,11 +17,11 @@
 | [scoop.pdf.layout](src/scoop.pdf.layout/README.md) | 从 `ParagraphFragment` 或 `Pagination` 导出多栏、续排、注音与行内对象 | writer 与 `scoop.text.layout.skia` |
 | [scoop.office.ofd](src/scoop.office.ofd/README.md) | 将 OFD 的可见页面转成 PDF 字节、文件或字节流 | XML、ZIP 和 PDF writer，转换时无需 PDFium |
 
-本页描述当前源码。公共值、reader、ui 和 layout 的版本为 0.1.1，writer 为 0.1.2，remote、signature 和 office.ofd 为 0.1.0。生成端可单独使用，布局适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text)。
+本页描述当前源码。reader 和 writer 的版本为 0.1.3，ui 和 layout 为 0.1.2，公共值、remote、signature 和 office.ofd 为 0.1.1。生成端可单独使用，布局适配器另需 [scoop-text](https://github.com/scoop-lang/scoop-text)。
 
 ## 运行示例
 
-采用 [Scoop 0.1.10](.github/scoop-version)。在相应版本已发布的环境中，可直接运行独立示例。检查工作区源码时，使用下面的本地方式。
+采用 [Scoop 0.1.12](.github/scoop-version)。在相应版本已发布的环境中，可直接运行独立示例。检查工作区源码时，使用下面的本地方式。
 
 ```sh
 scoop run examples/preview --release
@@ -36,7 +36,7 @@ python3.13 .github/scripts/workspace.py test --target aarch64-apple-darwin --arc
 python3.13 scripts/run_example.py preview --archive-dir ../scoop-ui-support/dist/pdfium
 ```
 
-[读写联合示例](examples/roundtrip/README.md)从固定字体生成两页，检查页尺寸、文字、轮廓和像素。[阅读器示例](examples/viewer/README.md)展示滚轮、拖选与键盘操作。库清单覆盖 scoop.ui 的 11 个目标，详见[交付与平台边界](docs/09-editing-and-delivery.md)。预览应用面向桌面。
+[读写联合示例](examples/roundtrip/README.md)从固定字体生成两页，检查页尺寸、文字、轮廓和像素。[阅读器示例](examples/viewer/README.md)展示滚轮、拖选与键盘操作。库清单覆盖 scoop.ui 的 12 个目标，详见[交付与平台边界](docs/09-editing-and-delivery.md)。预览应用面向桌面。
 
 ## 在源码上运行测试
 
@@ -48,7 +48,24 @@ python3.13 scripts/run_example.py preview --archive-dir ../scoop-ui-support/dist
 python3 .github/scripts/workspace.py test --target aarch64-apple-darwin
 ```
 
-[CI](https://github.com/scoop-lang/scoop-pdf/actions/workflows/ci.yml) 在 Linux x64、Linux ARM64 与 Windows x64 编译和测试本地工作区，在 Node 运行 WebAssembly 测试，逐包构建候选并验证 registry 发布与重试。手动触发 [Release](https://github.com/scoop-lang/scoop-pdf/actions/workflows/release.yml) 只生成候选包。`scoop/<包名>/v<版本>` 标签指向的提交必须先通过主线 CI 才能正式发布。
+### Android ARM64
+
+要求 API 30 或更高版本。安装目标组件，将 `ANDROID_NDK_HOME` 指向 NDK 30，并让 `adb` 和 `openssl` 在 PATH 中可用。下面的第二条命令会交叉编译、链接并在指定设备上运行全部库测试。串号按 `adb devices` 的输出替换。省略 `--device` 时只在宿主机检查和链接。
+
+```sh
+scoopup target add aarch64-linux-android
+python3.13 .github/scripts/workspace.py test --target aarch64-linux-android --device emulator-5554
+```
+
+测试通过 `adb reverse` 连接本机的 HTTP 分段响应服务，使用临时生成的测试证书和密钥验证签署与回读，结束后清理本次转发和临时设备目录。Android 应用读取远程文件时另见[网络与系统信任](src/scoop.pdf.remote/README.md#android-宿主)。
+
+如果使用 Scoop 0.1.12 和支持 Android 之前的旧缓存，可能会在 `scoop.pdf 0.1.1` 上遇到 E2004。包含 [Scoop #439](https://github.com/scoop-lang/scoop/pull/439) 修复的工具链可以直接复用旧缓存。保留 0.1.12 时，可先设置 `export SCOOP_PACKAGE_CACHE_DIR="$HOME/.cache/scoop-android-packages"`，再执行上面的工作区命令。直接构建应用也可用 `scoop build --package-cache <新目录>`。
+
+[双页读写示例](examples/roundtrip/README.md#android-arm64)可在同一进程用 SkPDF 生成图文、用 PDFium 回读，再用独立的 MuPDF 检查导出的文件。
+
+### 持续集成与发布
+
+[CI](https://github.com/scoop-lang/scoop-pdf/actions/workflows/ci.yml) 在 Linux x64、Linux ARM64 与 Windows x64 编译和测试本地工作区，在 Node 运行 WebAssembly 测试，在 Ubuntu 交叉链接 Android 测试程序，逐包构建候选并验证 registry 发布与重试。手动触发 [Release](https://github.com/scoop-lang/scoop-pdf/actions/workflows/release.yml) 只生成候选包。`scoop/<包名>/v<版本>` 标签指向的提交必须先通过主线 CI 才能正式发布。
 
 ## 从两个操作看分工
 

@@ -40,6 +40,9 @@ jobs:
             target: aarch64-unknown-linux-gnu
           - runner: ubuntu-26.04
             suite: libraries
+            target: aarch64-linux-android
+          - runner: ubuntu-26.04
+            suite: libraries
             target: wasm32-unknown-wasmgc
           - runner: windows-2025
             suite: libraries
@@ -59,21 +62,26 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.13'
-      - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+      - uses: scoop-lang/scoop-base-cones/.github/actions/install-scoop@0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
         with:
           version: ${{ needs.plan.outputs.version }}
-          target: ${{ matrix.target == 'wasm32-unknown-wasmgc' && matrix.target || '' }}
+          target: ${{ (matrix.target == 'wasm32-unknown-wasmgc' || matrix.target == 'aarch64-linux-android') && matrix.target || '' }}
+      - if: matrix.target == 'aarch64-linux-android'
+        name: Install the Android NDK
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" "ndk;30.0.16248370"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/30.0.16248370" >> "$GITHUB_ENV"
       - if: matrix.target == 'wasm32-unknown-wasmgc'
         uses: actions/setup-node@v6
         with:
           node-version: '26'
       - if: matrix.target == 'wasm32-unknown-wasmgc'
-        uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+        uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
       - if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: amd64
-      - if: runner.os == 'Linux' && matrix.target != 'wasm32-unknown-wasmgc'
+      - if: endsWith(matrix.target, '-linux-gnu')
         name: Install desktop link dependencies
         run: |
           sudo apt-get update

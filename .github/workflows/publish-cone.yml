@@ -23,7 +23,7 @@ permissions:
   contents: read
 
 env:
-  TOOLS_REF: 151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
+  TOOLS_REF: 0330ff358900f3d671860cc20cf839df88e2e06bdfcb3e7564b78b6a4370a3d7
   SCOOP_VERSION: ${{ inputs.scoop-version }}
 
 jobs:

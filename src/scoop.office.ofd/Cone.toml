@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.office.ofd"
-version = "0.1.0"
+version = "0.1.1"
 kind = "library"
 description = "读取 OFD 版式文档并转换为 PDF"
 categories = ["graphics", "text"]
@@ -18,6 +18,7 @@ supported-targets = [
     "aarch64-apple-darwin",
     "aarch64-apple-ios",
     "aarch64-apple-ios-sim",
+    "aarch64-linux-android",
     "aarch64-unknown-linux-gnu",
     "aarch64-unknown-linux-ohos",
     "wasm32-unknown-wasmgc",
@@ -33,14 +34,14 @@ path = "src"
 
 [[sources]]
 path = "platform/native"
-when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [[test.sources]]
 path = "tests"
 
 [[test.sources]]
 path = "platform/test"
-when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
+when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
@@ -48,12 +49,12 @@ when = { os = ["darwin", "ios", "linux", "hmos", "windows"] }
 "scoop:scoop.archive" = "0.1.0"
 "scoop:scoop.archive.zip" = "0.1.0"
 "scoop:scoop.xml" = "0.1.0"
-"scoop:scoop.platform" = "0.1.6"
-"scoop:scoop.graphics" = "0.1.9"
-"scoop:scoop.graphics.text" = "0.1.7"
+"scoop:scoop.platform" = "0.1.7"
+"scoop:scoop.graphics" = "0.1.11"
+"scoop:scoop.graphics.text" = "0.1.8"
 "scoop:scoop.pdf" = "0.1.1"
-"scoop:scoop.pdf.writer" = "0.1.2"
+"scoop:scoop.pdf.writer" = "0.1.3"
 
 [test-dependencies]
 "scoop:scoop.test" = "0.1.0"
-"scoop:scoop.pdf.reader" = "0.1.1"
+"scoop:scoop.pdf.reader" = "0.1.3"
