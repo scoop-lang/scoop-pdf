@@ -37,7 +37,7 @@ public class PdfWriter internal constructor(
     }
 
     /** Begin and end a page. An escaping drawing failure aborts the entire transaction. */
-    public fun page(size: PdfPageSize, draw: (PdfPageWriter) -> Unit) {
+    public fun page(size: PdfPageSize, draw: (PdfPageWriter) -> Unit !{Throw<Throwable>}) {
         checkReady()
         checkSize(size)
         checkDeviceSize(size, options.rasterDpi)

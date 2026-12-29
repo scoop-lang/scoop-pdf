@@ -8,12 +8,12 @@ import scoop.window.*
 /** Visual movement is resolved in page coordinates. A missing destination
  * starts a page request and leaves the current selection unchanged. */
 internal class PageNavigation(
-    private val lookup: (Long) -> PdfTextPage?,
-    private val full: () -> SelectionRange<PdfPosition>?,
-    private val request: (Long) -> Unit,
-    private val rotation: () -> PdfTurn = { PdfTurn.R0 },
-    private val count: () -> Long = { 0L },
-    private val reveal: (PdfPosition) -> Unit = { _ -> Unit }
+    private val lookup: (Long) -> PdfTextPage? !{Throw<Throwable>},
+    private val full: () -> SelectionRange<PdfPosition>? !{Throw<Throwable>},
+    private val request: (Long) -> Unit !{Throw<Throwable>},
+    private val rotation: () -> PdfTurn !{Throw<Throwable>} = { PdfTurn.R0 },
+    private val count: () -> Long !{Throw<Throwable>} = { 0L },
+    private val reveal: (PdfPosition) -> Unit !{Throw<Throwable>} = { _ -> Unit }
 ) : TextSelectionNavigation<PdfPosition> {
     private fun arrow(motion: TextMovement): PdfMovement {
         val directions = [PdfMovement.Right, PdfMovement.Down, PdfMovement.Left, PdfMovement.Up]

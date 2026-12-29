@@ -10,8 +10,8 @@ internal class ViewGestures(
     scope: ComponentScope,
     area: InputArea,
     enabled: Boolean,
-    private val pan: (Point) -> Unit,
-    private val zoom: (Double, Point) -> Unit
+    private val pan: (Point) -> Unit !{Throw<Throwable>},
+    private val zoom: (Double, Point) -> Unit !{Throw<Throwable>}
 ) : Closeable {
     private var previous: Point? = None
     private val pinch = scope

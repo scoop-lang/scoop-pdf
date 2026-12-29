@@ -36,7 +36,7 @@ public fun ComponentScope.pdfView(
     area: InputArea,
     focus: FocusTarget,
     options: PdfViewOptions = PdfViewOptions(),
-    onError: (Throwable) -> Unit
+    onError: (Throwable) -> Unit !{Throw<Throwable>}
 ): PdfView {
     requireView(
         options.density.isFinite() &&

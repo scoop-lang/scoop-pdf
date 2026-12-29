@@ -129,8 +129,9 @@ internal class ReadTicket(parent: PdfCancellation? = None) : Closeable {
 }
 
 internal class ViewTarget(
-    private val read: (PdfRange, (SelectionTextResult) -> Unit) -> Closeable,
-    private val change: () -> Unit
+    private val read: (PdfRange, (SelectionTextResult) -> Unit !{Throw<Throwable>}) -> Closeable
+        !{Throw<Throwable>},
+    private val change: () -> Unit !{Throw<Throwable>}
 ) : TextSelectionTarget<PdfPosition> {
     private var endpoints: TextSelection<PdfPosition>? = None
     private var revision = 0L
@@ -208,7 +209,7 @@ internal class ViewTarget(
     }
     public override fun readText(
         range: SelectionRange<PdfPosition>,
-        complete: (SelectionTextResult) -> Unit
+        complete: (SelectionTextResult) -> Unit !{Throw<Throwable>}
     ): Closeable {
         if (!canCopy || compare(range.start, range.end) >= 0) {
             complete(SelectionTextResult.Unavailable)

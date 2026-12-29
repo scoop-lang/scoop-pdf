@@ -79,7 +79,7 @@ internal fun drawTiles(
     density: Double,
     edge: Int,
     priority: Int,
-    request: (TileKey, Int) -> Unit
+    request: (TileKey, Int) -> Unit !{Throw<Throwable>}
 ) {
     for (r in place.tiles(viewport, density, edge)) {
         val key = TileKey(place.pageIndex, place.turn, place.zoom * density, r)

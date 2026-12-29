@@ -78,18 +78,18 @@ public class PdfPageWriter internal constructor(
     }
 
     /** The previous document node is restored after each nested scope. */
-    public fun tagged(nodeId: Int, draw: (PdfPageWriter) -> Unit) {
+    public fun tagged(nodeId: Int, draw: (PdfPageWriter) -> Unit !{Throw<Throwable>}) {
         checkPage()
         tree.checkId(nodeId)
         marked(nodeId, draw)
     }
 
-    public fun artifact(kind: PdfArtifact, draw: (PdfPageWriter) -> Unit) {
+    public fun artifact(kind: PdfArtifact, draw: (PdfPageWriter) -> Unit !{Throw<Throwable>}) {
         checkPage()
         marked(kind.code(), draw)
     }
 
-    private fun marked(id: Int, draw: (PdfPageWriter) -> Unit) {
+    private fun marked(id: Int, draw: (PdfPageWriter) -> Unit !{Throw<Throwable>}) {
         val previous = tag
         @Unsafe {
             val status = setTag(output, id)
