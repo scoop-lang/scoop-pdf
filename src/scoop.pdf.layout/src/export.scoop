@@ -47,7 +47,7 @@ private class StructurePlan(
 private fun structure(
     plan: PdfLayoutPlan,
     maxNodes: Long,
-    role: (SourceStamp, ObjectKey) -> PdfRole
+    role: (SourceStamp, ObjectKey) -> PdfRole !{Throw<Throwable>}
 ): StructurePlan {
     var next = 1
     val paragraphs = ArrayList<PdfStructureNode>()
@@ -127,7 +127,9 @@ public fun writeLayoutPdf(
     options: PdfWriteOptions = PdfWriteOptions(),
     palette: Palette = uniformPalette(),
     objects: ObjectPainter? = None,
-    objectRole: (SourceStamp, ObjectKey) -> PdfRole = { _, _ -> PdfRole.Figure },
+    objectRole: (SourceStamp, ObjectKey) -> PdfRole !{Throw<Throwable>} = { _, _ ->
+        PdfRole.Figure
+    },
     requireComplete: Boolean = false
 ): PdfOutput {
     demand(options.structure?.id == None, "use drawFragment with a custom structure")

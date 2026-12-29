@@ -12,7 +12,7 @@ internal class Revision(
     val count: Long,
     val outline: Array<PdfBookmark>,
     val preserveRevisions: Boolean,
-    private val create: () -> PdfDocument
+    private val create: () -> PdfDocument !{Throw<Throwable>}
 ) {
     val online: Boolean
         get() = when (data) {
@@ -38,7 +38,7 @@ internal fun inspect(bytes: Array<Byte>, options: PdfOpenOptions = PdfOpenOption
 internal fun inspectSource(
     data: Array<Byte>?,
     options: PdfOpenOptions,
-    create: () -> PdfDocument
+    create: () -> PdfDocument !{Throw<Throwable>}
 ): Revision = create()
     .use { document ->
         if (document.pageCount == 0L) throw IllegalArgumentException(Some("这份 PDF 没有可显示的页面"))

@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.pdf.signature"
-version = "0.1.1"
+version = "0.2.0"
 kind = "library"
 description = "PDF 增量签名、CMS 完整性验证与证书信任判定"
 categories = ["graphics", "text"]
@@ -45,13 +45,13 @@ when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.std" = "0.1.0"
+"scoop:scoop.std" = "0.2.0"
 "scoop:scoop.pdf" = "0.1.1"
-"scoop:scoop.pdf.reader" = "0.1.3"
-"scoop:scoop.crypto" = { version = "0.1.5", when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] } }
+"scoop:scoop.pdf.reader" = "0.2.0"
+"scoop:scoop.crypto" = { version = "0.2.0", when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] } }
 
 [test-dependencies]
-"scoop:scoop.platform" = { version = "0.1.7", when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] } }
+"scoop:scoop.platform" = { version = "0.2.0", when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] } }
 "scoop:scoop.test" = "0.1.0"
 
 

@@ -3,7 +3,7 @@ schema = 1
 [cone]
 group = "scoop"
 name = "scoop.office.ofd"
-version = "0.1.1"
+version = "0.2.0"
 kind = "library"
 description = "读取 OFD 版式文档并转换为 PDF"
 categories = ["graphics", "text"]
@@ -45,16 +45,16 @@ when = { os = ["darwin", "ios", "linux", "hmos", "android", "windows"] }
 
 [dependencies]
 "scoop:scoop.core" = "0.1.0"
-"scoop:scoop.std" = "0.1.2"
-"scoop:scoop.archive" = "0.1.0"
-"scoop:scoop.archive.zip" = "0.1.0"
-"scoop:scoop.xml" = "0.1.0"
-"scoop:scoop.platform" = "0.1.7"
-"scoop:scoop.graphics" = "0.1.11"
-"scoop:scoop.graphics.text" = "0.1.8"
+"scoop:scoop.std" = "0.2.0"
+"scoop:scoop.archive" = "0.2.0"
+"scoop:scoop.archive.zip" = "0.2.0"
+"scoop:scoop.xml" = "0.2.0"
+"scoop:scoop.platform" = "0.2.0"
+"scoop:scoop.graphics" = "0.2.0"
+"scoop:scoop.graphics.text" = "0.2.0"
 "scoop:scoop.pdf" = "0.1.1"
-"scoop:scoop.pdf.writer" = "0.1.3"
+"scoop:scoop.pdf.writer" = "0.2.0"
 
 [test-dependencies]
 "scoop:scoop.test" = "0.1.0"
-"scoop:scoop.pdf.reader" = "0.1.3"
+"scoop:scoop.pdf.reader" = "0.2.0"

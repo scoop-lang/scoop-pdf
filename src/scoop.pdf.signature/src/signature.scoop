@@ -25,7 +25,7 @@ public fun signPdfWith(
     bytes: Array<Byte>,
     reason: String = "",
     capacity: Int = 32768,
-    sign: (Array<Byte>) -> Array<Byte>
+    sign: (Array<Byte>) -> Array<Byte> !{Throw<Throwable>}
 ): Array<Byte> {
     val request = preparePdfSignature(bytes, reason, capacity)
     return request.finish(sign(request.payload()))
@@ -35,7 +35,7 @@ public fun signPdfWith(
  * against the supplied detached data and reject nonzero trailing content. */
 public fun verifyPdfSignaturesWith(
     bytes: Array<Byte>,
-    verify: (Array<Byte>, Array<Byte>) -> PdfCmsCheck
+    verify: (Array<Byte>, Array<Byte>) -> PdfCmsCheck !{Throw<Throwable>}
 ): Array<PdfSignatureResult> {
     val fields = pdfSignatureFields(bytes)
     val results = ArrayList<PdfSignatureResult>()

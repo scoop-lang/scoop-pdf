@@ -10,13 +10,13 @@ private fun identity(
     keySize: Long,
     password: Ptr<UInt8>,
     length: Long
-): Ptr<Unit>?
+): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_identity_drop")
-private fun dropIdentity(handle: Ptr<Unit>)
+private fun dropIdentity(handle: Ptr<Unit>) !{}
 
 @Extern(name = "scoop_pdf_cms_sign")
-private fun sign(handle: Ptr<Unit>, bytes: Ptr<Byte>, size: Long): Ptr<Unit>?
+private fun sign(handle: Ptr<Unit>, bytes: Ptr<Byte>, size: Long): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_cms_verify")
 private fun verify(
@@ -26,16 +26,16 @@ private fun verify(
     count: Long,
     trust: Ptr<Byte>,
     length: Long
-): Ptr<Unit>?
+): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_cms_trusted")
-private fun trusted(result: Ptr<Unit>): Boolean
+private fun trusted(result: Ptr<Unit>): Boolean !{}
 
 @Extern(name = "scoop_pdf_cms_copy")
-private fun copyResult(result: Ptr<Unit>, data: Ptr<Byte>, size: Long): Long
+private fun copyResult(result: Ptr<Unit>, data: Ptr<Byte>, size: Long): Long !{}
 
 @Extern(name = "scoop_pdf_cms_drop")
-private fun dropResult(result: Ptr<Unit>)
+private fun dropResult(result: Ptr<Unit>) !{}
 
 private fun resultBytes(result: Ptr<Unit>): Array<Byte> {
     @Unsafe {

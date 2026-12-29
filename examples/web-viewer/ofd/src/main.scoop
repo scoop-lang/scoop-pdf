@@ -9,10 +9,10 @@ import scoop.pdf.writer.PdfWriteOptions
 import scoop.platform.resources.resourceBytes
 
 @Extern(name = "ofd_attach")
-private fun attach()
+private fun attach() !{}
 
 @Extern(name = "ofd_deliver")
-private fun deliver(bytes: Ptr<Byte>, size: Int, warnings: Int, diagnostics: Int)
+private fun deliver(bytes: Ptr<Byte>, size: Int, warnings: Int, diagnostics: Int) !{}
 
 // Bounds for the browser's Wasm heap belong here, outside scoop.office.ofd.
 private val documentBytes = 100L * 1024L * 1024L

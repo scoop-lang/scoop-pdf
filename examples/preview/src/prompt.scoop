@@ -17,10 +17,10 @@ internal class Prompt {
     private var inputField: TextEditorState? = None
     private var secret = false
     private var paragraph = false
-    private var validate: (String) -> String? = { _ -> None }
-    private var accept: (String) -> Unit = { _ -> Unit }
-    private var other: () -> Unit = {}
-    private var after: (() -> Unit)? = None
+    private var validate: (String) -> String? !{Throw<Throwable>} = { _ -> None }
+    private var accept: (String) -> Unit !{Throw<Throwable>} = { _ -> Unit }
+    private var other: () -> Unit !{Throw<Throwable>} = {}
+    private var after: (() -> Unit !{Throw<Throwable>})? = None
 
     fun show(
         title: String,
@@ -30,9 +30,9 @@ internal class Prompt {
         password: Boolean = false,
         multiline: Boolean = false,
         secondary: String = "",
-        onSecondary: () -> Unit = {},
-        check: (String) -> String? = { _ -> None },
-        onAccept: (String) -> Unit
+        onSecondary: () -> Unit !{Throw<Throwable>} = {},
+        check: (String) -> String? !{Throw<Throwable>} = { _ -> None },
+        onAccept: (String) -> Unit !{Throw<Throwable>}
     ) {
         if (visible.value) return
         name = title

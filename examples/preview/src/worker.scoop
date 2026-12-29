@@ -46,7 +46,7 @@ internal class SideReader : Closeable {
     }
 }
 
-private class Job(val token: PdfCancellation?, val run: (SideReader) -> Unit)
+private class Job(val token: PdfCancellation?, val run: (SideReader) -> Unit !{Throw<Throwable>})
 
 /** Files and edits run before speculative thumbnails. A row cancels its own work on unmount. */
 internal class Jobs(private val mount: ComponentScope) : Closeable {
@@ -58,9 +58,9 @@ internal class Jobs(private val mount: ComponentScope) : Closeable {
     private val thread = Thread.start { run() }
 
     fun <T> enqueue(
-        work: (SideReader) -> T,
-        success: (T) -> Unit,
-        failure: (Throwable) -> Unit,
+        work: (SideReader) -> T !{Throw<Throwable>},
+        success: (T) -> Unit !{Throw<Throwable>},
+        failure: (Throwable) -> Unit !{Throw<Throwable>},
         token: PdfCancellation? = None
     ) {
         val job = Job(token) { reader ->
@@ -78,7 +78,7 @@ internal class Jobs(private val mount: ComponentScope) : Closeable {
                 available.signal()
             }
     }
-    private fun deliver(token: PdfCancellation?, callback: () -> Unit) {
+    private fun deliver(token: PdfCancellation?, callback: () -> Unit !{Throw<Throwable>}) {
         proxy
             .post { _ ->
                 if (mount.isMounted && !(token?.isCancelled ?: false)) mount.dispatch(callback)
