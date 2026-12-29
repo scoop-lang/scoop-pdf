@@ -16,16 +16,16 @@ private fun signatures(
     reason: Ptr<UInt8>,
     count: Long,
     capacity: Int
-): Ptr<Unit>?
+): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_signature_drop")
-private fun dropSignatures(data: Ptr<Unit>)
+private fun dropSignatures(data: Ptr<Unit>) !{}
 
 @Extern(name = "scoop_pdf_signature_count")
-private fun signatureCount(data: Ptr<Unit>): Long
+private fun signatureCount(data: Ptr<Unit>): Long !{}
 
 @Extern(name = "scoop_pdf_signature_gap")
-private fun signatureGap(data: Ptr<Unit>, index: Long): SignatureGap
+private fun signatureGap(data: Ptr<Unit>, index: Long): SignatureGap !{}
 
 @Extern(name = "scoop_pdf_signature_bytes")
 private fun signatureBytes(
@@ -34,7 +34,7 @@ private fun signatureBytes(
     field: Int,
     out: Ptr<Byte>,
     count: Long
-): Long
+): Long !{}
 
 private fun signatureData(
     ctx: Ptr<Unit>,
@@ -65,7 +65,7 @@ private fun <T> withSignatures(
     bytes: Array<Byte>,
     reason: String,
     capacity: Int,
-    block: (Ptr<Unit>) -> T
+    block: (Ptr<Unit>) -> T !{Throw<Throwable>}
 ): T {
     checkLimits(bytes.size <= 268435456L, "PDF signature input exceeds limit")
     @Unsafe {

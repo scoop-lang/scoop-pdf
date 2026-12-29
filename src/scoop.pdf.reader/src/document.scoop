@@ -8,7 +8,7 @@ import scoop.platform.concurrent.currentThreadId
 public struct PdfCopiedText(val text: String, val hasContent: Boolean)
 
 @Extern(name = "scoop_pdf_has_signatures")
-private fun signaturePresence(document: Ptr<Unit>): Int
+private fun signaturePresence(document: Ptr<Unit>): Int !{}
 
 private fun checkLimits(limits: PdfReadLimits) {
     if (limits.maxInputBytes <=
@@ -77,7 +77,7 @@ internal fun highQualityAllowed(flags: Long, revision: Int, policy: Boolean): Bo
 internal fun openSource(
     options: PdfOpenOptions,
     ranges: RangeLoader? = None,
-    load: (String) -> Ptr<Unit>?
+    load: (String) -> Ptr<Unit>? !{Throw<Throwable>}
 ): PdfDocument {
     checkCancellation(options.cancellation)
     val limits = options.limits

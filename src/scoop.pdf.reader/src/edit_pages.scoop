@@ -3,16 +3,16 @@ package scoop.pdf.reader
 import scoop.pdf.*
 
 @Extern(name = "scoop_pdf_edit_blank")
-private fun editBlank(doc: Ptr<Unit>, at: Int, width: Double, height: Double): Long
+private fun editBlank(doc: Ptr<Unit>, at: Int, width: Double, height: Double): Long !{}
 
 @Extern(name = "scoop_pdf_edit_remove_page")
-private fun editRemovePage(doc: Ptr<Unit>, index: Int): Long
+private fun editRemovePage(doc: Ptr<Unit>, index: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_rotate")
-private fun editRotate(doc: Ptr<Unit>, index: Int, turn: Int): Long
+private fun editRotate(doc: Ptr<Unit>, index: Int, turn: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_move")
-private fun editMove(doc: Ptr<Unit>, pages: Ptr<Long>, count: Long, at: Int): Long
+private fun editMove(doc: Ptr<Unit>, pages: Ptr<Long>, count: Long, at: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_import")
 private fun editImport(
@@ -21,10 +21,10 @@ private fun editImport(
     pages: Ptr<Long>,
     count: Long,
     at: Int
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_extract")
-private fun editExtract(doc: Ptr<Unit>, pages: Ptr<Long>, count: Long): Long
+private fun editExtract(doc: Ptr<Unit>, pages: Ptr<Long>, count: Long): Long !{}
 
 private fun PdfEditor.insertion(at: Long, count: Long): Int {
     val existing = pageCount

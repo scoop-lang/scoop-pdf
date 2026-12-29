@@ -31,8 +31,8 @@ private class Span(
     fun visit(
         point: PdfPoint,
         axes: SearchAxes,
-        admit: (Span, Double) -> Boolean,
-        test: (Long) -> Unit
+        admit: (Span, Double) -> Boolean !{Throw<Throwable>},
+        test: (Long) -> Unit !{Throw<Throwable>}
     ) {
         if (first == end || !admit(this, distance(point, axes))) return
         when (a) {

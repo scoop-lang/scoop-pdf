@@ -101,22 +101,22 @@ private struct Destination(
 )
 
 @Extern(name = "scoop_pdf_navigation")
-private fun navigation(doc: Ptr<Unit>, page: Int, budget: Long): Ptr<Unit>?
+private fun navigation(doc: Ptr<Unit>, page: Int, budget: Long): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_nav_count")
-private fun entries(nav: Ptr<Unit>): Long
+private fun entries(nav: Ptr<Unit>): Long !{}
 
 @Extern(name = "scoop_pdf_nav_entry")
-private fun entry(nav: Ptr<Unit>, i: Long): Destination
+private fun entry(nav: Ptr<Unit>, i: Long): Destination !{}
 
 @Extern(name = "scoop_pdf_nav_quad")
-private fun area(nav: Ptr<Unit>, i: Long, index: Int): LinkArea
+private fun area(nav: Ptr<Unit>, i: Long, index: Int): LinkArea !{}
 
 @Extern(name = "scoop_pdf_nav_string")
-private fun navString(nav: Ptr<Unit>, i: Long, uri: Boolean, out: Ptr<Byte>, n: Long): Long
+private fun navString(nav: Ptr<Unit>, i: Long, uri: Boolean, out: Ptr<Byte>, n: Long): Long !{}
 
 @Extern(name = "scoop_pdf_nav_drop")
-private fun dropNav(nav: Ptr<Unit>)
+private fun dropNav(nav: Ptr<Unit>) !{}
 
 private fun label(nav: Ptr<Unit>, i: Long, uri: Boolean): String {
     @Unsafe {
@@ -175,7 +175,7 @@ private fun PdfDocument.resolve(d: Destination, uri: String): PdfLinkTarget {
 private fun PdfDocument.visit(
     doc: Ptr<Unit>,
     page: Int,
-    accept: (Destination, String, PdfLinkTarget, Array<PdfQuad>) -> Unit
+    accept: (Destination, String, PdfLinkTarget, Array<PdfQuad>) -> Unit !{Throw<Throwable>}
 ) {
     @Unsafe {
         val nav = navigation(doc, page, limits.maxTextBytesPerPage) ?:
