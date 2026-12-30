@@ -35,7 +35,7 @@ python3 -m http.server --bind 127.0.0.1 --directory "$site" 8000
 
 ## 发布
 
-[Publish PDF Viewer](../../.github/workflows/publish-viewer.yml) 独立于 Cone 的发布。修改此示例的 PR 在 Ubuntu 上构建、验证并保存一个可下载站点。合并后在 Actions 手动选择 main 运行，或执行以下命令。
+[Publish PDF Viewer](../../.github/workflows/publish-viewer.yml) 独立于 Cone 的发布。PR 的 CI 在 Ubuntu 上使用同一提交打包的 `scoop.pdf.reader`、`scoop.pdf.writer` 和 `scoop.office.ofd` 验证站点，连同阅读器的 WebAssembly 原生归档一起测试。可下载的站点只用于预览，手动发布仍只使用官方仓库中已发布的包。合并后在 Actions 手动选择 main 运行，或执行以下命令。
 
 ```sh
 gh workflow run publish-viewer.yml --repo scoop-lang/scoop-pdf --ref main

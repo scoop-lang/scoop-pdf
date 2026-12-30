@@ -10,13 +10,27 @@ import scoop.ui.style.*
 import scoop.ui.style.macos.macosTheme
 import scoop.window.Theme as WindowTheme
 
+// The UI thread shares one source with deferred paint and menu callbacks.
+private var applicationTheme: ThemeSource? = None
+
+internal val previewTheme: ThemeSource
+    get() = when (applicationTheme) {
+        case Some(val source) -> source
+
+        case None -> {
+            val initial = ThemeSource(macosTheme())
+            applicationTheme = Some(initial)
+            initial
+        }
+    }
+
 internal fun useAppearance(theme: WindowTheme?) {
     val mode = if (theme == Some(WindowTheme.Dark)) ThemeMode.Dark else ThemeMode.Light
-    val source = currentThemeSource()
+    val source = previewTheme
     if (source.current.value.tokens.mode != mode) source.current.value = macosTheme(mode)
 }
 
-private val dark: Boolean get() = currentThemeSource().current.value.tokens.mode == ThemeMode.Dark
+private val dark: Boolean get() = previewTheme.current.value.tokens.mode == ThemeMode.Dark
 
 internal val ink: Color get() = if (dark) Color(0.9, 0.91, 0.93) else Color(0.18, 0.2, 0.22)
 
@@ -89,7 +103,7 @@ internal fun controlStyle(selected: Boolean = false, iconOnly: Boolean = false):
 internal fun control(
     asset: SvgAsset,
     name: String,
-    onPress: () -> Unit,
+    onPress: () -> Unit !{Throw<Throwable>},
     enabled: Boolean = true,
     selected: Boolean = false
 ): View = tooltip(
@@ -118,7 +132,7 @@ internal fun control(
 
 internal fun textControl(
     title: String,
-    action: () -> Unit,
+    action: () -> Unit !{Throw<Throwable>},
     selected: Boolean = false,
     enabled: Boolean = true
 ): View = button(title, action) {

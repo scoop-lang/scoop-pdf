@@ -38,25 +38,25 @@ private fun editOpen(
     maxChars: Long,
     maxText: Long,
     maxOutput: Long
-): Ptr<Unit>?
+): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_edit_error")
-private fun editError(): Long
+private fun editError(): Long !{}
 
 @Extern(name = "scoop_pdf_edit_close")
-private fun editClose(doc: Ptr<Unit>)
+private fun editClose(doc: Ptr<Unit>) !{}
 
 @Extern(name = "scoop_pdf_edit_count")
-private fun editPageCount(doc: Ptr<Unit>): Long
+private fun editPageCount(doc: Ptr<Unit>): Long !{}
 
 @Extern(name = "scoop_pdf_edit_permissions")
-private fun editPermissions(doc: Ptr<Unit>): Long
+private fun editPermissions(doc: Ptr<Unit>): Long !{}
 
 @Extern(name = "scoop_pdf_edit_save")
-private fun editSave(doc: Ptr<Unit>, incremental: Boolean): Long
+private fun editSave(doc: Ptr<Unit>, incremental: Boolean): Long !{}
 
 @Extern(name = "scoop_pdf_edit_copy")
-private fun editCopy(doc: Ptr<Unit>, bytes: Ptr<Byte>, size: Long): Boolean
+private fun editCopy(doc: Ptr<Unit>, bytes: Ptr<Byte>, size: Long): Boolean !{}
 
 @Extern(name = "scoop_pdf_edit_string")
 private fun editString(
@@ -65,7 +65,7 @@ private fun editString(
     count: Long,
     bytes: Ptr<Byte>,
     size: Long
-): Boolean
+): Boolean !{}
 
 internal fun editResult(result: Long, operation: String, page: Long? = None): Long {
     if (result >= 0L) return result

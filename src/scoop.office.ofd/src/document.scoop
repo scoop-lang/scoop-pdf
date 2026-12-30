@@ -21,7 +21,7 @@ public struct OfdOptions(
     val fonts: FontCollection? = None,
     val fallbackFamilies: Array<String> = [],
     val pdf: PdfWriteOptions = PdfWriteOptions(maxOutputBytes = Long.MAX_VALUE),
-    val onWarning: (OfdWarning) -> Unit = { _ -> Unit }
+    val onWarning: (OfdWarning) -> Unit !{Throw<Throwable>} = { _ -> Unit }
 )
 
 /** The package cannot identify a document with at least one page. */

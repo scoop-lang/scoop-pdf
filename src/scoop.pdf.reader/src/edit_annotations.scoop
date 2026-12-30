@@ -38,16 +38,16 @@ internal struct EditAnnotation(
 )
 
 @Extern(name = "scoop_pdf_edit_annotations")
-private fun editAnnotations(doc: Ptr<Unit>, page: Int): Long
+private fun editAnnotations(doc: Ptr<Unit>, page: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_annotation")
-private fun editAnnotation(doc: Ptr<Unit>, index: Long): EditAnnotation
+private fun editAnnotation(doc: Ptr<Unit>, index: Long): EditAnnotation !{}
 
 @Extern(name = "scoop_pdf_edit_point")
-private fun editPointAt(doc: Ptr<Unit>, index: Long): EditPoint
+private fun editPointAt(doc: Ptr<Unit>, index: Long): EditPoint !{}
 
 @Extern(name = "scoop_pdf_edit_stroke")
-private fun editStroke(doc: Ptr<Unit>, index: Long): EditSpan
+private fun editStroke(doc: Ptr<Unit>, index: Long): EditSpan !{}
 
 @Extern(name = "scoop_pdf_edit_add_annotation")
 private fun editAddAnnotation(
@@ -62,7 +62,7 @@ private fun editAddAnnotation(
     pointCount: Long,
     lengths: Ptr<Long>,
     strokeCount: Long
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_annotation_text")
 private fun editAnnotationText(
@@ -71,16 +71,16 @@ private fun editAnnotationText(
     index: Int,
     value: Ptr<Byte>,
     author: Boolean
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_annotation_color")
-private fun editAnnotationColor(doc: Ptr<Unit>, page: Int, index: Int, color: PdfInkColor): Long
+private fun editAnnotationColor(doc: Ptr<Unit>, page: Int, index: Int, color: PdfInkColor): Long !{}
 
 @Extern(name = "scoop_pdf_edit_annotation_box")
-private fun editAnnotationBox(doc: Ptr<Unit>, page: Int, index: Int, box: PdfBox): Long
+private fun editAnnotationBox(doc: Ptr<Unit>, page: Int, index: Int, box: PdfBox): Long !{}
 
 @Extern(name = "scoop_pdf_edit_remove_annotation")
-private fun editRemoveAnnotation(doc: Ptr<Unit>, page: Int, index: Int): Long
+private fun editRemoveAnnotation(doc: Ptr<Unit>, page: Int, index: Int): Long !{}
 
 private fun annotationKind(code: Int): PdfAnnotationKind = when (code) {
     case 1 -> PdfAnnotationKind.Note

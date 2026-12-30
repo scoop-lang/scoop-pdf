@@ -85,10 +85,10 @@ internal class FieldPicker {
     val visible = state(false)
     private var field: PdfFormField? = None
     private val selected = state<Array<Int>>([])
-    private var update: (Array<Int>) -> Unit = { _ -> Unit }
+    private var update: (Array<Int>) -> Unit !{Throw<Throwable>} = { _ -> Unit }
     private var confirmed = false
 
-    fun show(input: PdfFormField, accept: (Array<Int>) -> Unit) {
+    fun show(input: PdfFormField, accept: (Array<Int>) -> Unit !{Throw<Throwable>}) {
         field = Some(input)
         selected.value = input.selected
         update = accept
@@ -147,7 +147,7 @@ internal class FieldPicker {
 private class Choices(
     private val labels: Array<String>,
     private val selected: Array<Int>,
-    private val toggle: (Int) -> Unit
+    private val toggle: (Int) -> Unit !{Throw<Throwable>}
 ) : ItemSource {
     public override val count: Long get() = labels.size
     public override fun keyAt(index: Long): ViewKey = ViewKey.Number(index)

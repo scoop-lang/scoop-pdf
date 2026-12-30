@@ -83,16 +83,16 @@ internal struct EditObject(
 )
 
 @Extern(name = "scoop_pdf_edit_objects")
-private fun editObjects(doc: Ptr<Unit>, page: Int): Long
+private fun editObjects(doc: Ptr<Unit>, page: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_object")
-private fun editObject(doc: Ptr<Unit>, index: Long): EditObject
+private fun editObject(doc: Ptr<Unit>, index: Long): EditObject !{}
 
 @Extern(name = "scoop_pdf_edit_path_step")
-private fun editPathStep(doc: Ptr<Unit>, index: Long): EditPathStep
+private fun editPathStep(doc: Ptr<Unit>, index: Long): EditPathStep !{}
 
 @Extern(name = "scoop_pdf_edit_remove_object")
-private fun editRemoveObject(doc: Ptr<Unit>, page: Int, index: Int): Long
+private fun editRemoveObject(doc: Ptr<Unit>, page: Int, index: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_transform")
 private fun editTransform(
@@ -101,7 +101,7 @@ private fun editTransform(
     index: Int,
     matrix: PdfObjectMatrix,
     absolute: Boolean
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_paint")
 private fun editPaint(
@@ -110,7 +110,7 @@ private fun editPaint(
     index: Int,
     color: PdfInkColor,
     stroke: Boolean
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_text")
 private fun editText(
@@ -125,7 +125,7 @@ private fun editText(
     color: PdfInkColor,
     font: Ptr<Byte>,
     length: Long
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_image")
 private fun editImage(
@@ -138,7 +138,7 @@ private fun editImage(
     stride: Int,
     data: Ptr<Byte>,
     size: Long
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_image_data")
 private fun editImageData(
@@ -147,7 +147,7 @@ private fun editImageData(
     index: Int,
     decoded: Boolean,
     max: Long
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_path")
 private fun editPath(
@@ -160,7 +160,7 @@ private fun editPath(
     stroke: PdfInkColor,
     width: Double,
     fillMode: Int
-): Long
+): Long !{}
 
 internal fun PdfInkColor.validate() {
     if (red <

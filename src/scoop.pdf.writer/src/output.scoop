@@ -20,8 +20,8 @@ public struct PdfExport(
 
 internal fun <T> produce(
     options: PdfWriteOptions,
-    block: (PdfWriter) -> Unit,
-    deliver: (Ptr<Unit>, PdfExport) -> T
+    block: (PdfWriter) -> Unit !{Throw<Throwable>},
+    deliver: (Ptr<Unit>, PdfExport) -> T !{Throw<Throwable>}
 ): T {
     val quality = options.quality()
     @Unsafe {
@@ -60,7 +60,7 @@ private fun copyBytes(output: Ptr<Unit>, offset: Long, bytes: Ptr<Byte>, count: 
 
 public fun writePdf(
     options: PdfWriteOptions = PdfWriteOptions(),
-    block: (PdfWriter) -> Unit
+    block: (PdfWriter) -> Unit !{Throw<Throwable>}
 ): PdfOutput = produce(options, block) { output, summary ->
     val result = MutableArray<Byte>(summary.byteCount) { _ -> 0.toByte() }
     @Unsafe {
@@ -97,7 +97,7 @@ internal fun transfer(output: Ptr<Unit>, size: Long, sink: ByteSink) {
 public fun writePdfTo(
     sink: ByteSink,
     options: PdfWriteOptions = PdfWriteOptions(),
-    block: (PdfWriter) -> Unit
+    block: (PdfWriter) -> Unit !{Throw<Throwable>}
 ): PdfExport = produce(options, block) { output, summary ->
     transfer(output, summary.byteCount, sink)
     summary

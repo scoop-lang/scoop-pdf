@@ -89,7 +89,7 @@ private class DeliveryTests {
             Image
                 .fromRgba(256, 128, pixels)
                 .use { image ->
-                    val block: (PdfWriter) -> Unit = { doc ->
+                    val block: (PdfWriter) -> Unit !{Throw<Throwable>} = { doc ->
                         doc
                             .page(PdfPageSize(256.0, 128.0)) { page ->
                                 page.drawImage(image, Rect(0.0, 0.0, 256.0, 128.0))

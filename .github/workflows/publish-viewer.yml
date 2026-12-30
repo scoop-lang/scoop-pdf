@@ -2,12 +2,7 @@ name: Publish PDF Viewer
 
 on:
   workflow_dispatch:
-  pull_request:
-    paths:
-      - .github/workflows/publish-viewer.yml
-      - .github/scoop-version
-      - examples/web-viewer/**
-      - examples/preview/src/guide.pdf
+  workflow_call:
 
 permissions:
   contents: read
@@ -38,12 +33,21 @@ jobs:
           version: ${{ steps.toolchain.outputs.version }}
           target: wasm32-unknown-wasmgc
       - uses: scoop-lang/scoop-base-cones/.github/actions/install-emscripten@151c2248196a7ef5790cd40433bb9788330a51d84f6126f37c95fb919e4df7b3
-      - name: Build from published Cones and run the linked engine
+      - if: github.event_name == 'pull_request'
+        uses: actions/download-artifact@v8
+        with:
+          pattern: 'registry-scoop-{scoop.pdf.reader,scoop.pdf.writer,scoop.office.ofd}-v*'
+          path: ${{ runner.temp }}/candidates
+      - name: Build and verify both viewer modules
         working-directory: examples/web-viewer
         run: |
           scoop fmt --check src/*.scoop ofd/src/*.scoop
           for file in web/*.mjs; do node --check "$file"; done
-          python build.py "$RUNNER_TEMP/site"
+          args=()
+          if [[ "$GITHUB_EVENT_NAME" == pull_request ]]; then
+            args+=(--candidates "$RUNNER_TEMP/candidates")
+          fi
+          python build.py "$RUNNER_TEMP/site" "${args[@]}"
           python publish.py "$RUNNER_TEMP/site"
           node check.mjs "$RUNNER_TEMP/site"
       - uses: actions/upload-artifact@v7

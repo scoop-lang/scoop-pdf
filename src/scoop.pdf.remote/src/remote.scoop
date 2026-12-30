@@ -14,6 +14,7 @@ public enum PdfRangeReply {
  * with the request. Never combine bytes from different resources or revisions. */
 public interface PdfTransport : Closeable {
     public fun fetch(offset: Long, count: Long, validator: String?, limit: Long): PdfRangeReply
+        !{Throw<Throwable>}
 }
 
 internal fun unavailable(message: String): Nothing = throw PdfException(

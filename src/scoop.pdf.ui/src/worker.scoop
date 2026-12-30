@@ -8,7 +8,7 @@ internal class ReaderOwner : Closeable {
     fun replace(bytes: Array<Byte>, options: PdfOpenOptions): PdfDocument = replace {
         openPdf(bytes, options)
     }
-    fun replace(create: () -> PdfDocument): PdfDocument {
+    fun replace(create: () -> PdfDocument !{Throw<Throwable>}): PdfDocument {
         close()
         val next = create()
         document = Some(next)
@@ -41,5 +41,5 @@ internal const val SEARCH: Int = 6
 internal class Work(
     var priority: Int,
     val ticket: PdfCancellation?,
-    val action: (ReaderOwner) -> Unit
+    val action: (ReaderOwner) -> Unit !{Throw<Throwable>}
 )

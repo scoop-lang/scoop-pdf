@@ -1,14 +1,15 @@
-"""Build a standalone, relocatable viewer from published Scoop packages."""
+"""Build a standalone, relocatable viewer from packaged Scoop libraries."""
 
 import argparse
 import hashlib
+import json
 import os
-from pathlib import Path
 import shutil
 import subprocess
 import tempfile
 import tomllib
-from zipfile import ZipFile, ZipInfo, ZIP_DEFLATED
+from pathlib import Path
+from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from release_tree import release_id
 
@@ -58,9 +59,27 @@ def fonts(work, local):
             raise ValueError(f"Unexpected font or license: {name}")
 
 
-def packages(project, cache):
-    # Keep the viewer outside the PDF workspace: the reader must be the
-    # published package containing PDFium and its matching public C headers.
+def unpack_candidates(directory, work):
+    # Each CI artifact contains one source archive and its target-specific archives.
+    candidates = {}
+    for name in ("scoop.pdf.reader", "scoop.pdf.writer", "scoop.office.ofd"):
+        (source,) = directory.glob(f"*/archives/scoop/{name}/*.tar.zst")
+        dest = work / name
+        dest.mkdir()
+        subprocess.run(["tar", "-xf", source, "-C", dest], check=True)
+        if name == "scoop.pdf.reader":
+            target = (
+                source.parent
+                / source.name.removesuffix(".tar.zst")
+                / f"{TARGET}.tar.zst"
+            )
+            subprocess.run(["tar", "-xf", target, "-C", dest], check=True)
+        candidates[name] = dest
+    return candidates
+
+
+def packages(project, cache, candidates):
+    # Release builds resolve dependencies solely from the public registry.
     lock = tomllib.loads((project / "Cone.lock").read_text())
     (resolution,) = lock["resolutions"]
     if resolution["target"] != TARGET or resolution["purpose"] != "production":
@@ -71,9 +90,12 @@ def packages(project, cache):
         coordinate = node["coordinate"]
         if coordinate == resolution["root-coordinate"] or source["kind"] == "sysroot":
             continue
+        group, name, version = coordinate.split(":")
+        if source["kind"] == "path" and group == "scoop" and name in candidates:
+            result[name] = (project / source["path"]).resolve()
+            continue
         if source.get("registry") != "https://registry.scoop-lang.org/":
             raise ValueError(f"Unpublished dependency: {coordinate}")
-        group, name, version = coordinate.split(":")
         # Scoop 0.1.10 uses registry-v6/<registry-id>/src/<group>/<name>/<version>.
         (path,) = (cache / "registry-v6").glob(f"*/src/{group}/{name}/{version}")
         result[name] = path
@@ -135,11 +157,18 @@ def notices(work, bundle, sdk, dependencies):
                 raise ValueError(f"Missing notices for {prefix}")
 
 
-def compile_module(name, source, work, bundle, sdk, cache, offline):
+def compile_module(name, source, work, bundle, sdk, cache, offline, candidates):
     project = work / name
     for subdir in ("src", "native"):
         shutil.copytree(source / subdir, project / subdir)
-    shutil.copyfile(source / "Cone.toml", project / "Cone.toml")
+    manifest = project / "Cone.toml"
+    shutil.copyfile(source / "Cone.toml", manifest)
+    if candidates:
+        with manifest.open("a", encoding="utf-8") as out:
+            print("\n[overrides]", file=out)
+            for package, path in candidates.items():
+                location = json.dumps(path.as_posix())
+                print(f'"scoop:{package}" = {{ path = {location} }}', file=out)
     flags = ["--target", TARGET, "--sysroot", sdk]
     # resolve prepares the source tree. fetch also materializes the locked
     # target-specific static PDFium archive used by the frozen build.
@@ -148,7 +177,7 @@ def compile_module(name, source, work, bundle, sdk, cache, offline):
         pm_flags.append("--offline")
     for command in ("resolve", "fetch"):
         subprocess.run(["scoop", "pm", command, project, *pm_flags], check=True)
-    dependencies = packages(project, cache)
+    dependencies = packages(project, cache, candidates)
     resources = []
     if name == "engine":
         pdfium_headers(dependencies["scoop.pdf.reader"], project / "native")
@@ -177,12 +206,14 @@ def compile_module(name, source, work, bundle, sdk, cache, offline):
     return dependencies
 
 
-def compile_viewer(work, bundle, offline):
+def compile_viewer(work, bundle, offline, candidates):
     sdk = toolchain()
     cache = Path(os.environ.get("SCOOP_PACKAGE_CACHE_DIR", work / "packages")).resolve()
     dependencies = {}
     for name, source in (("engine", HERE), ("ofd", HERE / "ofd")):
-        graph = compile_module(name, source, work, bundle, sdk, cache, offline)
+        graph = compile_module(
+            name, source, work, bundle, sdk, cache, offline, candidates
+        )
         for package, path in graph.items():
             if dependencies.setdefault(package, path) != path:
                 raise ValueError(f"Different versions of {package} in the two modules")
@@ -211,6 +242,9 @@ def main():
     parser.add_argument(
         "--offline", action="store_true", help="use the local package and font caches"
     )
+    parser.add_argument(
+        "--candidates", type=Path, help="use the CI package artifacts for a preview"
+    )
     args = parser.parse_args()
     if args.offline and not args.fonts_dir:
         parser.error("--offline requires --fonts-dir")
@@ -221,7 +255,8 @@ def main():
         bundle = work / "bundle"
         bundle.mkdir()
         fonts(work, args.fonts_dir)
-        compile_viewer(work, bundle, args.offline)
+        candidates = unpack_candidates(args.candidates, work) if args.candidates else {}
+        compile_viewer(work, bundle, args.offline, candidates)
         stage(args.site, bundle)
 
 

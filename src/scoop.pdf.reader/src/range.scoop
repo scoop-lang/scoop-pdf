@@ -6,23 +6,24 @@ import scoop.pdf.*
  * The reader owns the source from the start of openPdfRange until failure or close. */
 public interface PdfRangeSource : Closeable {
     public val length: Long
-    public fun read(offset: Long, count: Long): Array<Byte>
+        get() !{Throw<Throwable>}
+    public fun read(offset: Long, count: Long): Array<Byte> !{Throw<Throwable>}
 }
 
 @CLayout
 private struct Need(val offset: Long, val size: Long)
 
 @Extern(name = "scoop_pdf_range_create")
-private fun allocateRanges(length: Long, block: Int): Ptr<Unit>?
+private fun allocateRanges(length: Long, block: Int): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_range_next")
-private fun nextRange(doc: Ptr<Unit>, query: Int): Need
+private fun nextRange(doc: Ptr<Unit>, query: Int): Need !{}
 
 @Extern(name = "scoop_pdf_range_supply")
-private fun supply(doc: Ptr<Unit>, start: Long, data: Ptr<Byte>, n: Long): Boolean
+private fun supply(doc: Ptr<Unit>, start: Long, data: Ptr<Byte>, n: Long): Boolean !{}
 
 @Extern(name = "scoop_pdf_range_open")
-private fun finishOpen(doc: Ptr<Unit>, password: Ptr<UInt8>, n: Long): Int
+private fun finishOpen(doc: Ptr<Unit>, password: Ptr<UInt8>, n: Long): Int !{}
 
 internal class RangeLoader(
     private val source: PdfRangeSource,

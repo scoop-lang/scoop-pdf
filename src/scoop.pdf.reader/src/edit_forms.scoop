@@ -41,13 +41,13 @@ internal struct EditField(
 internal struct EditChoice(val label: EditSpan, val selected: Int)
 
 @Extern(name = "scoop_pdf_edit_fields")
-private fun editFields(doc: Ptr<Unit>, page: Int): Long
+private fun editFields(doc: Ptr<Unit>, page: Int): Long !{}
 
 @Extern(name = "scoop_pdf_edit_field")
-private fun editField(doc: Ptr<Unit>, index: Long): EditField
+private fun editField(doc: Ptr<Unit>, index: Long): EditField !{}
 
 @Extern(name = "scoop_pdf_edit_choice")
-private fun editChoice(doc: Ptr<Unit>, index: Long): EditChoice
+private fun editChoice(doc: Ptr<Unit>, index: Long): EditChoice !{}
 
 @Extern(name = "scoop_pdf_edit_fill")
 private fun editFill(
@@ -56,10 +56,10 @@ private fun editFill(
     index: Int,
     text: Ptr<Byte>,
     length: Long
-): Long
+): Long !{}
 
 @Extern(name = "scoop_pdf_edit_check")
-private fun editCheck(doc: Ptr<Unit>, page: Int, index: Int, checked: Boolean): Long
+private fun editCheck(doc: Ptr<Unit>, page: Int, index: Int, checked: Boolean): Long !{}
 
 @Extern(name = "scoop_pdf_edit_select")
 private fun editSelect(
@@ -68,7 +68,7 @@ private fun editSelect(
     index: Int,
     indices: Ptr<Int>,
     count: Long
-): Long
+): Long !{}
 
 private fun fieldKind(kind: Int): PdfFieldKind = when (kind) {
     case 1 -> PdfFieldKind.PushButton

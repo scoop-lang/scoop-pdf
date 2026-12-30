@@ -13,7 +13,11 @@ internal class ReaderQueue(private val proxy: ApplicationProxy) : Closeable {
     private var scheduled = false
     private var closed = false
 
-    fun submit(priority: Int, ticket: PdfCancellation? = None, action: (ReaderOwner) -> Unit) {
+    fun submit(
+        priority: Int,
+        ticket: PdfCancellation? = None,
+        action: (ReaderOwner) -> Unit !{Throw<Throwable>}
+    ) {
         if (closed) throw IllegalStateException(Some("closed PDF worker"))
         items.add(Work(priority, ticket, action))
         schedule()

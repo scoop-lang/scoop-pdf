@@ -8,10 +8,10 @@ private fun bind(
     context: Ptr<Unit>,
     retire: FunPtr<(Ptr<Unit>) -> Int>,
     owner: Ptr<Unit>
-)
+) !{}
 
 @Extern(name = "viewer_fonts")
-private fun installFonts()
+private fun installFonts() !{}
 
 internal fun ensureFonts() {
     @Unsafe {
@@ -20,16 +20,16 @@ internal fun ensureFonts() {
 }
 
 @Extern(name = "viewer_parameter")
-private fun parameter(index: Int): Double
+private fun parameter(index: Int): Double !{}
 
 @Extern(name = "viewer_read")
-private fun read(text: Int, destination: Ptr<Byte>?, capacity: Int): Int
+private fun read(text: Int, destination: Ptr<Byte>?, capacity: Int): Int !{}
 
 @Extern(name = "viewer_info")
-private fun info(width: Double, height: Double, count: Int, extract: Int, copy: Int)
+private fun info(width: Double, height: Double, count: Int, extract: Int, copy: Int) !{}
 
 @Extern(name = "viewer_image")
-private fun image(width: Int, height: Int, pixels: Ptr<Byte>)
+private fun image(width: Int, height: Int, pixels: Ptr<Byte>) !{}
 
 @Extern(name = "viewer_quad")
 private fun quad(
@@ -43,13 +43,13 @@ private fun quad(
     y2: Double,
     x3: Double,
     y3: Double
-)
+) !{}
 
 @Extern(name = "viewer_string")
-private fun send(page: Int, depth: Int, text: Ptr<UInt8>, length: Int)
+private fun send(page: Int, depth: Int, text: Ptr<UInt8>, length: Int) !{}
 
 @Extern(name = "viewer_result")
-private fun result(number: Int)
+private fun result(number: Int) !{}
 
 internal fun argument(index: Int): Double {
     @Unsafe {

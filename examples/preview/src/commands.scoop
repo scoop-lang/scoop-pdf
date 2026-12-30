@@ -15,10 +15,10 @@ private fun shortcut(letter: String, shift: Boolean = false): ShortcutChord = Sh
 
 private class Action(
     val name: String,
-    val enabled: () -> Boolean,
+    val enabled: () -> Boolean !{Throw<Throwable>},
     val chord: ShortcutChord? = None,
-    val checked: () -> Boolean = { false },
-    val run: () -> Unit
+    val checked: () -> Boolean !{Throw<Throwable>} = { false },
+    val run: () -> Unit !{Throw<Throwable>}
 ) {
     val key = ViewKey.Text(name)
     val label: String get() = (if (checked()) "✓   " else "") + name
@@ -28,11 +28,15 @@ private class Group(val title: String, val actions: Array<Action>)
 
 /** One command model drives native menus, the toolbar popup and cross-platform shortcuts. */
 internal class Commands(private val owner: Preview) {
-    private val open: () -> Boolean = { !owner.locked }
-    private val read: () -> Boolean = { owner.available }
-    private val edit: () -> Boolean = { owner.editable }
-    private val search: () -> Boolean = { owner.available && owner.reading.value.canSearch }
-    private val selected: () -> Boolean = { owner.editable && owner.reading.value.selected }
+    private val open: () -> Boolean !{Throw<Throwable>} = { !owner.locked }
+    private val read: () -> Boolean !{Throw<Throwable>} = { owner.available }
+    private val edit: () -> Boolean !{Throw<Throwable>} = { owner.editable }
+    private val search: () -> Boolean !{Throw<Throwable>} = {
+        owner.available && owner.reading.value.canSearch
+    }
+    private val selected: () -> Boolean !{Throw<Throwable>} = {
+        owner.editable && owner.reading.value.selected
+    }
     private val application = Group(
         "PDF 预览",
         [Action("退出 PDF 预览", open, Some(shortcut("q"))) { owner.requestClose() }]

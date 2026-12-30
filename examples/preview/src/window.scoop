@@ -10,7 +10,6 @@ import scoop.ui.*
 import scoop.ui.component.*
 import scoop.ui.component.frame as box
 import scoop.ui.component.row as line
-import scoop.ui.style.currentThemeSource
 import scoop.ui.style.read
 import scoop.ui.text.TextEditorState
 import scoop.window.*
@@ -52,7 +51,7 @@ internal class Preview(internal val launch: Launch, scope: ComponentScope) : Com
     val thumbs = VirtualListHandle()
     val menuOpen = state(false)
     val commands = Commands(this)
-    var pendingMenu: (() -> Unit)? = None
+    var pendingMenu: (() -> Unit !{Throw<Throwable>})? = None
     val search = TextEditorState()
     val searchFocus = FocusHandle()
     var panel: Pages? = None
@@ -105,9 +104,9 @@ internal class Preview(internal val launch: Launch, scope: ComponentScope) : Com
     /** Foreground commands are serialized from submission through UI commit. */
     fun <T> perform(
         title: String,
-        work: (SideReader) -> T,
-        success: (T) -> Unit,
-        failure: (Throwable) -> Unit = { error -> report(title + "失败", error) }
+        work: (SideReader) -> T !{Throw<Throwable>},
+        success: (T) -> Unit !{Throw<Throwable>},
+        failure: (Throwable) -> Unit !{Throw<Throwable>} = { error -> report(title + "失败", error) }
     ) {
         if (busy.value != "") return
         busy.value = title
@@ -145,7 +144,7 @@ internal class Preview(internal val launch: Launch, scope: ComponentScope) : Com
         panel?.go(index)
     }
 
-    fun askPage(title: String, mode: String, submit: (Long) -> Unit) {
+    fun askPage(title: String, mode: String, submit: (Long) -> Unit !{Throw<Throwable>}) {
         if (!available) return
         val r = reading.value
         prompt
@@ -161,7 +160,7 @@ internal class Preview(internal val launch: Launch, scope: ComponentScope) : Com
     }
 
     public override fun render(): View {
-        currentThemeSource().read(scope)
+        previewTheme.read(scope)
         val owner = this
         val pane = element(
             owner,

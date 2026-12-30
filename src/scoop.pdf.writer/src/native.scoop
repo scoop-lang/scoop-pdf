@@ -9,10 +9,10 @@ internal fun createOutput(
     outline: Int,
     printGradients: Boolean,
     archivalMetadata: Boolean
-): Ptr<Unit>?
+): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_writer_field")
-internal fun setField(output: Ptr<Unit>, key: Int, data: Ptr<UInt8>, size: Long): Boolean
+internal fun setField(output: Ptr<Unit>, key: Int, data: Ptr<UInt8>, size: Long): Boolean !{}
 
 @Extern(name = "scoop_pdf_writer_date")
 internal fun setDate(
@@ -25,7 +25,7 @@ internal fun setDate(
     minute: Int,
     second: Int,
     offset: Int
-)
+) !{}
 
 @Extern(name = "scoop_pdf_writer_node")
 internal fun addNode(
@@ -34,22 +34,23 @@ internal fun addNode(
     id: Int,
     role: Ptr<UInt8>,
     size: Long
-): Ptr<Unit>?
+): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_writer_node_field")
 internal fun setNodeField(node: Ptr<Unit>, language: Boolean, data: Ptr<UInt8>, size: Long): Boolean
+    !{}
 
 @Extern(name = "scoop_pdf_writer_open")
-internal fun startOutput(output: Ptr<Unit>): Int
+internal fun startOutput(output: Ptr<Unit>): Int !{}
 
 @Extern(name = "scoop_pdf_writer_begin")
-internal fun beginPage(output: Ptr<Unit>, width: Double, height: Double): Ptr<Unit>?
+internal fun beginPage(output: Ptr<Unit>, width: Double, height: Double): Ptr<Unit>? !{}
 
 @Extern(name = "scoop_pdf_writer_status")
-internal fun outputStatus(output: Ptr<Unit>): Int
+internal fun outputStatus(output: Ptr<Unit>): Int !{}
 
 @Extern(name = "scoop_pdf_writer_mark")
-internal fun setTag(output: Ptr<Unit>, id: Int): Int
+internal fun setTag(output: Ptr<Unit>, id: Int): Int !{}
 
 @Extern(name = "scoop_pdf_writer_link")
 internal fun addAnnotation(
@@ -61,16 +62,16 @@ internal fun addAnnotation(
     y: Double,
     width: Double,
     height: Double
-): Int
+): Int !{}
 
 @Extern(name = "scoop_pdf_writer_end")
-internal fun endPage(output: Ptr<Unit>): Int
+internal fun endPage(output: Ptr<Unit>): Int !{}
 
 @Extern(name = "scoop_pdf_writer_finish")
-internal fun finishOutput(output: Ptr<Unit>): Long
+internal fun finishOutput(output: Ptr<Unit>): Long !{}
 
 @Extern(name = "scoop_pdf_writer_copy")
-internal fun copyOutput(output: Ptr<Unit>, offset: Long, data: Ptr<Byte>, size: Long): Boolean
+internal fun copyOutput(output: Ptr<Unit>, offset: Long, data: Ptr<Byte>, size: Long): Boolean !{}
 
 @Extern(name = "scoop_pdf_writer_drop")
-internal fun dropOutput(output: Ptr<Unit>)
+internal fun dropOutput(output: Ptr<Unit>) !{}

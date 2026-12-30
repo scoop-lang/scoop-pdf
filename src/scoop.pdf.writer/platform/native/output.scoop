@@ -7,7 +7,7 @@ public fun writePdfFile(
     path: Path,
     options: PdfWriteOptions = PdfWriteOptions(),
     replaceExisting: Boolean = true,
-    block: (PdfWriter) -> Unit
+    block: (PdfWriter) -> Unit !{Throw<Throwable>}
 ): PdfExport = produce(options, block) { output, summary ->
     if (path.fileName == None) invalid("expected a PDF file path")
     val parent = path.parent ?: Path.fromString(".")

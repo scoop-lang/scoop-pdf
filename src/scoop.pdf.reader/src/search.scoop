@@ -54,7 +54,7 @@ private struct SearchUnit(
 private fun visit(
     index: TextIndex,
     options: PdfSearchOptions,
-    emit: (SearchUnit) -> Boolean
+    emit: (SearchUnit) -> Boolean !{Throw<Throwable>}
 ) {
     val compose = options.compatibility || options.canonicalEquivalence
     val join = options.joinHyphenatedWords

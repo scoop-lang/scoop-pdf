@@ -12,7 +12,7 @@ private fun printHdc(
     width: Int,
     height: Int,
     annotations: Boolean
-): Int
+): Int !{}
 
 /**
  * Draws into an exclusively borrowed, already started printer DC on this document's owner thread.

@@ -29,7 +29,7 @@ private fun oriented(
     c: NativeCharacter,
     i: Long,
     count: Long,
-    read: (Long) -> NativeCharacter
+    read: (Long) -> NativeCharacter !{Throw<Throwable>}
 ): PdfQuad? {
     if ((c.flags and 8) == 0) return None
     val box = c.bounds
@@ -89,7 +89,7 @@ private fun contour(
     c: NativeCharacter,
     i: Long,
     count: Long,
-    read: (Long) -> NativeCharacter
+    read: (Long) -> NativeCharacter !{Throw<Throwable>}
 ): PdfQuad? {
     val b = c.bounds
     if ((c.flags and 4) == 0 || !b.valid()) return None
@@ -135,7 +135,7 @@ private fun record(
     code: Int,
     mappingError: Boolean,
     count: Long,
-    read: (Long) -> NativeCharacter
+    read: (Long) -> NativeCharacter !{Throw<Throwable>}
 ): PdfCharacter = PdfCharacter(
     i,
     start,
@@ -153,7 +153,7 @@ internal fun projectText(
     cancellation: PdfCancellation? = None,
     readingOrder: PdfReadingOrder = PdfReadingOrder.Native,
     textVisibility: PdfTextVisibility = PdfTextVisibility.All,
-    read: (Long) -> NativeCharacter
+    read: (Long) -> NativeCharacter !{Throw<Throwable>}
 ): PdfTextPage {
     val text = StringBuilder()
     val chars = ArrayList<PdfCharacter>()

@@ -12,7 +12,11 @@ import scoop.window.*
 
 internal val pdfType: FileTypes get() = FileTypes.Extensions(["pdf"])
 
-internal fun Preview.chooseFile(title: String, types: FileTypes = pdfType, accept: (Path) -> Unit) {
+internal fun Preview.chooseFile(
+    title: String,
+    types: FileTypes = pdfType,
+    accept: (Path) -> Unit !{Throw<Throwable>}
+) {
     if (locked) return
     files
         .openFile(
@@ -28,7 +32,11 @@ internal fun Preview.chooseFile(title: String, types: FileTypes = pdfType, accep
         )
 }
 
-internal fun Preview.destination(title: String, suggested: String, accept: (Path) -> Unit) {
+internal fun Preview.destination(
+    title: String,
+    suggested: String,
+    accept: (Path) -> Unit !{Throw<Throwable>}
+) {
     if (locked) return
     val directory = when (path) {
         case Some(val file) -> file.parent
@@ -48,7 +56,7 @@ internal fun Preview.destination(title: String, suggested: String, accept: (Path
         )
 }
 
-internal fun Preview.beforeReplacement(action: () -> Unit) {
+internal fun Preview.beforeReplacement(action: () -> Unit !{Throw<Throwable>}) {
     if (locked) return
     if (!dirty.value) {
         action()
@@ -73,7 +81,11 @@ internal fun Preview.openFile(file: Path) {
     openDocument(file.fileName?.display() ?: file.display(), Some(file), { readDocument(file) })
 }
 
-internal fun Preview.openDocument(title: String, origin: Path?, fetch: () -> Array<Byte>) {
+internal fun Preview.openDocument(
+    title: String,
+    origin: Path?,
+    fetch: () -> Array<Byte> !{Throw<Throwable>}
+) {
     perform(
         "读取文稿",
         { _ -> fetch() },
@@ -116,7 +128,7 @@ internal fun Preview.openURL(url: String, stream: Boolean) {
 private fun Preview.loadSource(
     title: String,
     origin: Path?,
-    create: (PdfOpenOptions) -> Revision,
+    create: (PdfOpenOptions) -> Revision !{Throw<Throwable>},
     password: String? = None
 ) {
     perform(
@@ -143,7 +155,7 @@ private fun Preview.loadSource(
     )
 }
 
-internal fun Preview.save(asNew: Boolean = false, finished: () -> Unit = {}) {
+internal fun Preview.save(asNew: Boolean = false, finished: () -> Unit !{Throw<Throwable>} = {}) {
     if (locked || current.value?.online != Some(false)) return
     val file = path
     if (!asNew && file != None) {
@@ -153,7 +165,7 @@ internal fun Preview.save(asNew: Boolean = false, finished: () -> Unit = {}) {
     destination("另存 PDF 文稿", name.value) { chosen -> persist(chosen, finished) }
 }
 
-private fun Preview.persist(file: Path, finished: () -> Unit) {
+private fun Preview.persist(file: Path, finished: () -> Unit !{Throw<Throwable>}) {
     val document = history ?: return
     val bytes = document.current.bytes
     val expected = if (Some(file) == path) Some(document.baseline) else None

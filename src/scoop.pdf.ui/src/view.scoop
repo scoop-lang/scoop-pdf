@@ -20,7 +20,7 @@ public class PdfView internal constructor(
     area: InputArea,
     focus: FocusTarget,
     private val options: PdfViewOptions,
-    private val onError: (Throwable) -> Unit
+    private val onError: (Throwable) -> Unit !{Throw<Throwable>}
 ) : Closeable {
     private val thread = currentThreadId()
     private val proxy = scope.application.proxy()
@@ -145,7 +145,7 @@ public class PdfView internal constructor(
         checkThread()
         if (closed) throw IllegalStateException(Some("closed PDF view"))
     }
-    private fun deliver(id: Long, action: () -> Unit) {
+    private fun deliver(id: Long, action: () -> Unit !{Throw<Throwable>}) {
         proxy
             .post { _ ->
                 if (!closed && id == generation && scope.isMounted)
@@ -154,9 +154,9 @@ public class PdfView internal constructor(
     }
     private fun <T> submit(
         priority: Int,
-        job: (ReaderOwner) -> T,
-        done: (T) -> Unit,
-        fail: (Throwable) -> Unit,
+        job: (ReaderOwner) -> T !{Throw<Throwable>},
+        done: (T) -> Unit !{Throw<Throwable>},
+        fail: (Throwable) -> Unit !{Throw<Throwable>},
         ticket: PdfCancellation? = None
     ) {
         val id = generation
@@ -177,7 +177,10 @@ public class PdfView internal constructor(
     }
 
     /** The worker owns the new document. The factory must create it on the worker thread. */
-    public fun openSource(options: PdfOpenOptions = PdfOpenOptions(), create: () -> PdfDocument) {
+    public fun openSource(
+        options: PdfOpenOptions = PdfOpenOptions(),
+        create: () -> PdfDocument !{Throw<Throwable>}
+    ) {
         checkOpen()
         requireView(options.limits.maxBitmapBytes >= 4L, "PDF view needs room for one BGRA pixel")
         reset()
@@ -431,7 +434,9 @@ public class PdfView internal constructor(
 
     /** Reads the current selection without writing the clipboard. A selection or
      * document change invalidates an asynchronous result, as does closing the ticket. */
-    public fun readSelection(complete: (SelectionTextResult) -> Unit): Closeable {
+    public fun readSelection(
+        complete: (SelectionTextResult) -> Unit !{Throw<Throwable>}
+    ): Closeable {
         checkOpen()
         val selected = selection
         when (selected) {
@@ -451,7 +456,10 @@ public class PdfView internal constructor(
         }
     }
 
-    private fun readRange(range: PdfRange, complete: (SelectionTextResult) -> Unit): Closeable {
+    private fun readRange(
+        range: PdfRange,
+        complete: (SelectionTextResult) -> Unit !{Throw<Throwable>}
+    ): Closeable {
         val ticket = ReadTicket(Some(selectionReads))
         if (range.start.pageIndex ==
             range.end.pageIndex &&

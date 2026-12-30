@@ -6,7 +6,7 @@ import scoop.xml.XmlElement
 
 /** Keep the writer's canvas active for source-aware page.drawText calls.
  * Canvas.withState lends a child and disables the writer's original canvas. */
-internal fun PdfPageWriter.transformed(block: (Canvas) -> Unit) {
+internal fun PdfPageWriter.transformed(block: (Canvas) -> Unit !{Throw<Throwable>}) {
     val target = canvas
     target.save()
     try {

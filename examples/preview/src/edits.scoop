@@ -14,7 +14,7 @@ internal fun Revision.editor(): PdfEditor = editPdf(
 internal fun Preview.change(
     title: String,
     page: Long,
-    modify: (SideReader, Revision) -> Array<Byte>
+    modify: (SideReader, Revision) -> Array<Byte> !{Throw<Throwable>}
 ) {
     if (!editable) return
     val document = history ?: return
@@ -36,7 +36,7 @@ internal fun Preview.change(
 internal fun Preview.edit(
     title: String,
     page: Long,
-    modify: (PdfEditor, PdfDocument) -> Unit
+    modify: (PdfEditor, PdfDocument) -> Unit !{Throw<Throwable>}
 ) {
     val mode = if (incremental.value) PdfSaveMode.Incremental else PdfSaveMode.Full
     change(title, page) { reader, before ->

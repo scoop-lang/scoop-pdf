@@ -1,8 +1,6 @@
 package scoop.examples.preview
 
 import scoop.ui.*
-import scoop.ui.style.ThemeSource
-import scoop.ui.style.macos.macosTheme
 import scoop.window.*
 
 internal class Launch(val input: String?, val selfTest: Boolean) {
@@ -35,7 +33,7 @@ fun main(args: Array<String>): Int {
 }
 
 private fun runWindow(launch: Launch) {
-    context(ThemeSource(macosTheme())) {
+    handle(Context(previewTheme)) {
         UiHost { host, active, event ->
             when (event) {
                 case Resumed -> {

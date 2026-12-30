@@ -17,7 +17,11 @@ internal class ReaderQueue : Closeable {
     private var closed = false
     private val worker = Thread.start { runQueue() }
 
-    fun submit(priority: Int, ticket: PdfCancellation? = None, action: (ReaderOwner) -> Unit) {
+    fun submit(
+        priority: Int,
+        ticket: PdfCancellation? = None,
+        action: (ReaderOwner) -> Unit !{Throw<Throwable>}
+    ) {
         if (closed) throw IllegalStateException(Some("closed PDF worker"))
         lock
             .withLock {
