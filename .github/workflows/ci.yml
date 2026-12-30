@@ -101,3 +101,8 @@ jobs:
     with:
       tag: ${{ matrix.tag }}
       scoop-version: ${{ needs.plan.outputs.version }}
+
+  viewer:
+    needs: candidate
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/publish-viewer.yml
